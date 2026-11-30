@@ -7,6 +7,78 @@ ordering and recovery are all written in our own code.
 
 Course project, Distributed Systems, WS 2026/27, Group 03.
 
+## Start here (new team members)
+Follow these steps in order. They take about 30–45 minutes and show you everything that already works.
+
+### 1. Get the code
+```
+git clone <repo-url>        # first time only
+cd AGV
+git pull origin main        # every time you start working
+```
+
+### 2. Check Python
+```
+python --version
+```
+Any Python 3.10+ works. Nothing to install: the project uses the standard library only.
+
+### 3. Read the code in this order
+Each file is short and has a comment at the top explaining what it does.
+
+| # | File | What to understand |
+|---|---|---|
+| 1 | `common/settings.py` | ports and timing values (heartbeat 1 s / 3 s, election timeouts) |
+| 2 | `common/messages.py` | every message is JSON with `type`, `sender`, `msg_id`; `make()` builds one |
+| 3 | `common/net.py` | UDP helpers: `broadcast`, `send`, `receive` |
+| 4 | `controller/membership.py` | the peer table: who exists, their address, `last_seen`, `leader_id`, `term` |
+| 5 | `controller/node.py` | one controller process: two sockets, listener threads, and `node.on(TYPE, handler)` routing |
+| 6 | `controller/discovery.py` | `HELLO` broadcast and `PEER_LIST` reply |
+| 7 | `controller/heartbeat.py` | liveness checks and the `on_peer_dead` callback |
+| 8 | `controller/election.py` | bully election with ranks and terms |
+| 9 | `controller/__main__.py` | how all modules are created and started |
+
+### 4. Run it and check each finished part
+Open 3 terminals in the repo root. Always use `python -m controller`, never `python controller/__main__.py`.
+
+**Discovery**
+```
+python -m controller --id 1
+python -m controller --id 2      # second terminal
+python -m controller --id 3      # third terminal
+```
+Expected within ~5 s in every terminal: `members: ['C1', 'C2', 'C3']` (own ID first). You will see lines like `discovered C2` and `learned about C1 from C2`.
+
+**Election**
+About 2 s after startup every terminal shows `leader: C3 (term 1)` (term 2 is also fine if two elections overlapped).
+
+**Heartbeat + leader failover**
+Press Ctrl+C in the C3 terminal. Within ~3–4 s:
+- C1 and C2 print `C3 (controller) missed heartbeats, removed` and `leader C3 is gone`
+- C2 prints `I am the leader (term N)`, C1 prints `new leader: C2`
+
+**Rejoin**
+Start `--id 3` again. It rejoins, wins the election (highest ID), and C1/C2 print `new leader: C3` with a higher term.
+
+**Follower crash**
+Kill C2 while C3 is leader. C2 is removed; the leader does not change.
+
+If a node never sees the others, check the *Windows notes* section below (firewall, VPN, Wi-Fi).
+
+### 5. Understand how a new module plugs in
+Every module follows the same pattern, so new work (multicast, state, AGV) looks like the existing files:
+1. Receive the `node` in the constructor.
+2. Register a handler for each message type it cares about: `node.on(messages.SEQ, self.handle_seq)`. Handlers get `(msg, addr)`.
+3. Send with `node.send(msg, addr)` or `node.send_to(node_id, msg)`; build messages with `node.make(TYPE, field=value)`.
+4. Read peers and the leader from `node.membership` (`peers(role="controller")`, `leader_id`, `term`).
+5. React to crashes with `heartbeat.on_peer_dead(callback)`.
+6. Create and start the module in `controller/__main__.py`.
+
+Do not change `common/`, `node.py` or `membership.py` without telling the group (see *Working rules*).
+
+### 6. Pick your part
+See *Status* and *Who owns what* below. Open work: ordered multicast, reservation table + catch-up, simulated AGV, optional viewer.
+
 ## Architecture (hybrid)
 - **Client-server** between AGVs and controllers: AGVs send reservation requests, controllers grant or deny.
 - **Peer-to-peer** among the controller nodes. One controller is elected leader (sequencer) with the bully algorithm.
@@ -45,18 +117,31 @@ Diagram: `docs/architecture.png`
 Exact field formats: `common/messages.py`
 
 ## Status
-| Part | File | State |
-|---|---|---|
-| Shared message formats, sockets, settings | `common/` | done |
-| Controller node and message routing | `controller/node.py` | done |
-| Membership table | `controller/membership.py` | done |
-| Dynamic discovery | `controller/discovery.py` | done, tested with 4 nodes |
-| Heartbeat failure detection | `controller/heartbeat.py` | done, tested (crash + restart) |
-| Bully leader election with terms | `controller/election.py` | done, being tested |
-| Ordered multicast | `controller/multicast.py` | next |
-| Reservation table, catch-up | `controller/state.py` | to do |
-| Simulated AGV | `agv/` | to do |
-| Viewer | `viewer/` | optional |
+Checked against our project proposal (Group03.pdf) and the practical slides (01–05).
+
+| Topic | Proposal | Slides | State | Where |
+|---|---|---|---|---|
+| Message format, sockets, threads | no middleware | 03 | done | `common/`, `controller/node.py` |
+| Architectural model (hybrid) | AGVs client-server, controllers P2P with a leader | 03 | half: controller P2P side done, AGV clients missing | `controller/` |
+| Dynamic discovery, controllers | `HELLO` broadcast, `PEER_LIST` reply | 04 | done, tested (4 nodes, late join, restart) | `controller/discovery.py` |
+| Dynamic discovery, AGVs | AGVs broadcast `HELLO` too | 04 | to do | `agv/` |
+| Failure detection | heartbeats, unreachable after missed beats | 04 | done, tested (crash, restart) | `controller/heartbeat.py` |
+| Leader election | bully (proposal text still mentions Raft: update it) | 07 (not taught yet) | done; tested on Linux, Windows test pending | `controller/election.py` |
+| Leader failover keeps reservations | yes | – | half: new leader elected, reservations need multicast | `election.py` + `multicast.py` |
+| Reliable ordered multicast | sequencer, hold-back queue, `NACK`, dedup | 08 (not taught yet) | **next** | `controller/multicast.py` |
+| Replicated reservation table | same commands, same order on every controller | – | to do | `controller/state.py` |
+| Release a dead AGV's zones | after heartbeat timeout | – | to do (hook `on_peer_dead` exists) | `controller/state.py` |
+| Catch-up for rejoining nodes | send last sequence number, replay missing entries | – | to do | `controller/state.py` |
+| Retries and duplicate requests | client-side request IDs | – | to do (`msg_id` exists, unused) | `agv/`, `multicast.py` |
+| Durable local store | log on disk | – | optional (catch-up from peers covers recovery) | – |
+| Logical time | not in proposal | 05 | not used; sequence numbers do the ordering | – |
+| Demo on 2 physical machines | – | 01 | not tested yet (eduroam blocks broadcast) | – |
+
+### Known gaps to fix (from the slides)
+- Discovery announces only 3 times at startup; slides 04 suggest periodic announcements so split groups can merge.
+- We broadcast to `255.255.255.255`; the subnet broadcast address (slides 04) is more reliable on laptops with several adapters.
+- No socket timeouts yet (slides 03).
+- Proposal says "cells" and Raft-style voting; the code uses "zones" and bully. Align the report with the code.
 
 ## Layout
 ```
@@ -68,7 +153,7 @@ AGV/
 ├── controller/
 │   ├── __main__.py      entry point: python -m controller --id N
 │   ├── node.py          sockets, listener threads, routes messages by type
-│   ├── membership.py    thread-safe peer table + leader_id
+│   ├── membership.py    thread-safe peer table + leader_id + term
 │   ├── discovery.py     HELLO / PEER_LIST
 │   ├── heartbeat.py     HEARTBEAT, timeout detection, on_peer_dead callbacks
 │   └── election.py      bully election (ELECTION / ANSWER / COORDINATOR), leader terms
@@ -81,7 +166,7 @@ AGV/
 ### How the controller code fits together
 - `Node` owns two UDP sockets: one bound to the shared discovery port (broadcasts) and one on a random free port (direct messages). A listener thread runs on each.
 - Modules register handlers per message type with `node.on(TYPE, handler)`; the node calls `handler(msg, addr)` for every matching message. New modules plug in the same way.
-- `Membership` stores `node_id -> {addr, role, last_seen}` and `leader_id`. Discovery fills it, heartbeat refreshes and prunes it, election will set `leader_id`.
+- `Membership` stores `node_id -> {addr, role, last_seen}` and `leader_id`. Discovery fills it, heartbeat refreshes and prunes it, election sets `leader_id` and `term`.
 - `Heartbeat.on_peer_dead(callback)` lets other modules react to a crash (election: dead leader; state: release a dead AGV's zones).
 - Node IDs: controllers are `C1`, `C2`, ...; AGVs will be `A1`, `A2`, ...
 
@@ -158,6 +243,9 @@ Each node prints its member list every 5 seconds. Always use `python -m controll
 | Kill one controller | the others remove only that node within ~3 s |
 | Restart it | rejoins on a new port, nobody removed afterwards |
 | Kill two of three | the survivor removes both |
+| Election at startup | highest ID becomes leader (Linux; Windows pending) |
+| Kill the leader | next highest takes over within ~4 s, term increases |
+| Restart old leader | it takes leadership back with a higher term |
 
 ## Demo scenarios (target)
 1. Start 3 controllers and 2 AGVs; they find each other with no IPs configured.
