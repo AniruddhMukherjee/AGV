@@ -18,7 +18,7 @@ Diagram: `docs/architecture.png`
 | Requirement | What it does in this system | Where |
 |---|---|---|
 | Dynamic discovery *(done)* | New controllers and AGVs broadcast `HELLO` over UDP. Existing controllers reply with `PEER_LIST` (members + current leader). | `controller/discovery.py` |
-| Leader election *(next)* | Bully election, run when the leader's heartbeats stop. Nodes are compared by *(last applied sequence number, node ID)*, so the node with the most up-to-date log wins. | `controller/election.py`, `controller/heartbeat.py` |
+| Leader election *(done)* | Bully election, run when the leader's heartbeats stop. Nodes are compared by *(last applied sequence number, node ID)*, so the node with the most up-to-date log wins. | `controller/election.py`, `controller/heartbeat.py` |
 | Reliable ordered multicast *(to do)* | The leader gives each request a global sequence number and multicasts it. Followers apply entries strictly in order, buffer out-of-order ones, and send `NACK` for gaps. Duplicates are dropped by request ID. | `controller/multicast.py` |
 | Fault tolerance *(heartbeat done)* | Heartbeat failure detection, leader failover, release of locks held by crashed AGVs, and log catch-up for restarted nodes. | `controller/state.py`, `controller/heartbeat.py` |
 
@@ -52,8 +52,8 @@ Exact field formats: `common/messages.py`
 | Membership table | `controller/membership.py` | done |
 | Dynamic discovery | `controller/discovery.py` | done, tested with 4 nodes |
 | Heartbeat failure detection | `controller/heartbeat.py` | done, tested (crash + restart) |
-| Bully leader election | `controller/election.py` | next |
-| Ordered multicast | `controller/multicast.py` | to do |
+| Bully leader election with terms | `controller/election.py` | done, being tested |
+| Ordered multicast | `controller/multicast.py` | next |
 | Reservation table, catch-up | `controller/state.py` | to do |
 | Simulated AGV | `agv/` | to do |
 | Viewer | `viewer/` | optional |
@@ -70,7 +70,8 @@ AGV/
 │   ├── node.py          sockets, listener threads, routes messages by type
 │   ├── membership.py    thread-safe peer table + leader_id
 │   ├── discovery.py     HELLO / PEER_LIST
-│   └── heartbeat.py     HEARTBEAT, timeout detection, on_peer_dead callbacks
+│   ├── heartbeat.py     HEARTBEAT, timeout detection, on_peer_dead callbacks
+│   └── election.py      bully election (ELECTION / ANSWER / COORDINATOR), leader terms
 ├── agv/                 simulated vehicle (to do)
 ├── viewer/              optional display
 ├── tests/
@@ -88,6 +89,12 @@ AGV/
 1. A new node broadcasts `HELLO` (role + its direct port) three times, 0.5 s apart, because UDP can drop packets.
 2. Every controller that hears it adds the sender and replies directly with `PEER_LIST`: itself, every peer it knows, and the current leader.
 3. The new node merges the list, so it also learns about peers whose `HELLO` replies it missed.
+
+### Election (bully)
+- Rank = (last applied sequence number, node number); higher wins. Until multicast exists the sequence number is 0, so the highest node number wins.
+- Triggers: 2 s after startup, when heartbeat reports the leader dead, when a lower node sends `ELECTION`, or when a lower node claims to be leader.
+- The node sends `ELECTION` to all controllers. Higher-ranked nodes reply `ANSWER` and run their own election. No `ANSWER` within 1 s: it becomes leader and sends `COORDINATOR`. `ANSWER` but no `COORDINATOR` within 3 s: it retries.
+- Every new leader increments the term. A `COORDINATOR` with an older term is ignored. `PEER_LIST` carries the term, so a restarted node never starts from an old one.
 
 ### Heartbeat
 - Every `HEARTBEAT_INTERVAL` (1 s) each node sends `HEARTBEAT` to all known peers.

@@ -12,6 +12,7 @@ class Membership:
     def __init__(self, own_id: str):
         self.own_id = own_id
         self.leader_id = None
+        self.term = 0                    # increases with every new leader; stale leaders have a lower term
         self._peers = {}                 # node_id -> {"addr": (ip, port), "role": str, "last_seen": float}
         self._lock = threading.Lock()
 

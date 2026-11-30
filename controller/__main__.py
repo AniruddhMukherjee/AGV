@@ -4,6 +4,7 @@ import argparse
 import time
 
 from controller.discovery import Discovery
+from controller.election import Election
 from controller.heartbeat import Heartbeat
 from controller.node import Node
 
@@ -16,18 +17,20 @@ def main():
     node = Node(f"C{args.id}", role="controller")
     discovery = Discovery(node)
     heartbeat = Heartbeat(node)
-    # Later: election, multicast, state get created here the same way.
+    election = Election(node, heartbeat)
+    # Later: multicast, state get created here the same way.
 
     node.start()
     discovery.start()
     heartbeat.start()
+    election.start()
     print(f"[{node.node_id}] started, unicast port {node.port}")
 
     try:
         while True:
             time.sleep(5)
             members = sorted(node.membership.peers())
-            print(f"[{node.node_id}] members: {[node.node_id] + members}  leader: {node.membership.leader_id}")
+            print(f"[{node.node_id}] members: {[node.node_id] + members}  leader: {node.membership.leader_id} (term {node.membership.term})")
     except KeyboardInterrupt:
         node.stop()
         print(f"[{node.node_id}] stopped")

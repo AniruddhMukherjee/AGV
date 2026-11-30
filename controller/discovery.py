@@ -51,6 +51,7 @@ class Discovery:
             me={"id": self.node.node_id, "port": self.node.port, "role": self.node.role},
             peers=self.node.membership.as_wire_list(),
             leader=self.node.membership.leader_id,
+            term=self.node.membership.term,
         )
         self.node.send(reply, peer_addr)
 
@@ -62,5 +63,7 @@ class Discovery:
         for p in msg["peers"]:
             if m.add_or_update(p["id"], p["addr"], p["role"]):
                 print(f"[{self.node.node_id}] learned about {p['id']} ({p['role']}) from {me['id']}")
+        if msg.get("term", 0) > m.term:
+            m.term = msg["term"]          # so a restarted node never starts with an old term
         if msg.get("leader") and m.leader_id is None:
             m.leader_id = msg["leader"]

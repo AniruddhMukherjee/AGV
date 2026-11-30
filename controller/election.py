@@ -7,3 +7,153 @@ What goes here:
 - ELECTION, OK and COORDINATOR messages
 - Start an election when the leader's heartbeats stop
 """
+
+
+
+"""Bully leader election.
+
+Rank of a node = (last applied sequence number, node number). Higher rank wins,
+so the node with the most up-to-date log becomes leader; the node number breaks ties.
+Until multicast exists, every sequence number is 0, so the highest node number wins.
+
+An election starts when:
+  - a node has started up and discovery has had STARTUP_WAIT seconds,
+  - heartbeat reports that the leader died,
+  - a lower-ranked node sends us ELECTION (we answer and take over), or
+  - a lower-ranked node claims to be leader.
+
+Steps for the node running the election:
+  1. Send ELECTION (with own rank) to every controller.
+  2. Anyone with a higher rank replies ANSWER and starts its own election.
+  3. No ANSWER within ANSWER_TIMEOUT  -> we are leader: term + 1, send COORDINATOR to all.
+     ANSWER received                  -> wait COORDINATOR_TIMEOUT for the winner; if none comes, start again.
+
+Every leader has a term. A COORDINATOR with an older term is ignored (a stale leader).
+"""
+
+import threading
+
+from common import messages
+from common.settings import ANSWER_TIMEOUT, COORDINATOR_TIMEOUT, STARTUP_WAIT
+
+
+def node_number(node_id: str) -> int:
+    return int(node_id[1:])              # "C3" -> 3
+
+
+class Election:
+    def __init__(self, node, heartbeat, last_seq=lambda: 0):
+        """last_seq: function returning this node's last applied sequence number
+        (multicast will provide it later)."""
+        self.node = node
+        self.last_seq = last_seq
+        self._lock = threading.Lock()
+        self._running = False
+        self._got_answer = threading.Event()
+        self._got_coordinator = threading.Event()
+
+        node.on(messages.ELECTION, self.handle_election)
+        node.on(messages.ANSWER, self.handle_answer)
+        node.on(messages.COORDINATOR, self.handle_coordinator)
+        heartbeat.on_peer_dead(self.handle_peer_dead)
+
+    # --- helpers ---------------------------------------------------------
+    def my_rank(self) -> tuple:
+        return (self.last_seq(), node_number(self.node.node_id))
+
+    @staticmethod
+    def rank_of(msg: dict) -> tuple:
+        return tuple(msg["rank"])
+
+    def _controllers(self) -> dict:
+        return self.node.membership.peers(role="controller")
+
+    def is_leader(self) -> bool:
+        return self.node.membership.leader_id == self.node.node_id
+
+    # --- starting --------------------------------------------------------
+    def start(self) -> None:
+        timer = threading.Timer(STARTUP_WAIT, self.start_election)
+        timer.daemon = True                  # don't block Ctrl+C during the first seconds
+        timer.start()
+
+    def start_election(self) -> None:
+        with self._lock:
+            if self._running:
+                return                       # one election at a time
+            self._running = True
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self) -> None:
+        try:
+            while self.node.running.is_set():
+                self._got_answer.clear()
+                self._got_coordinator.clear()
+                print(f"[{self.node.node_id}] starting election, my rank {self.my_rank()}")
+
+                msg = self.node.make(messages.ELECTION, rank=list(self.my_rank()))
+                for peer in self._controllers().values():
+                    self.node.send(msg, peer["addr"])
+
+                if not self._got_answer.wait(ANSWER_TIMEOUT):
+                    self._become_leader()
+                    return
+                if self._got_coordinator.wait(COORDINATOR_TIMEOUT):
+                    return                   # the higher node announced itself
+                print(f"[{self.node.node_id}] no COORDINATOR after ANSWER, retrying")
+        finally:
+            with self._lock:
+                self._running = False
+
+    def _become_leader(self) -> None:
+        m = self.node.membership
+        m.term += 1
+        m.leader_id = self.node.node_id
+        print(f"[{self.node.node_id}] I am the leader (term {m.term})")
+        msg = self.node.make(messages.COORDINATOR, leader=self.node.node_id,
+                             rank=list(self.my_rank()), term=m.term)
+        for peer in self._controllers().values():
+            self.node.send(msg, peer["addr"])
+
+    # --- handlers --------------------------------------------------------
+    def handle_election(self, msg: dict, addr) -> None:
+        if self.rank_of(msg) < self.my_rank():
+            self.node.send(self.node.make(messages.ANSWER, rank=list(self.my_rank())), addr)
+            if self.is_leader():
+                # Already leader: just re-announce instead of running a full election.
+                self._announce_again(addr)
+            else:
+                self.start_election()
+
+    def _announce_again(self, addr) -> None:
+        m = self.node.membership
+        msg = self.node.make(messages.COORDINATOR, leader=self.node.node_id,
+                             rank=list(self.my_rank()), term=m.term)
+        self.node.send(msg, addr)
+
+    def handle_answer(self, msg: dict, addr) -> None:
+        self._got_answer.set()
+
+    def handle_coordinator(self, msg: dict, addr) -> None:
+        m = self.node.membership
+        if msg["term"] < m.term:
+            print(f"[{self.node.node_id}] ignored stale COORDINATOR from {msg['sender']} "
+                  f"(term {msg['term']} < {m.term})")
+            return
+        if self.rank_of(msg) < self.my_rank():
+            # A lower node claims leadership: bully rule says we take over.
+            m.term = max(m.term, msg["term"])
+            self.start_election()
+            return
+        changed = m.leader_id != msg["leader"]
+        m.term = msg["term"]
+        m.leader_id = msg["leader"]
+        self._got_coordinator.set()
+        if changed:
+            print(f"[{self.node.node_id}] new leader: {msg['leader']} (term {m.term})")
+
+    def handle_peer_dead(self, node_id: str, role: str) -> None:
+        # membership.remove() already cleared leader_id if the dead node was leader
+        if role == "controller" and self.node.membership.leader_id is None:
+            print(f"[{self.node.node_id}] leader {node_id} is gone")
+            self.start_election()
