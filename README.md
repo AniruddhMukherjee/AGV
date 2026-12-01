@@ -7,6 +7,8 @@ ordering and recovery are all written in our own code.
 
 Course project, Distributed Systems, WS 2026/27, Group 03.
 
+Latest progress, test results and open decisions: [UPDATES.md](UPDATES.md)
+
 ## Start here (new team members)
 Follow these steps in order. They take about 30–45 minutes and show you everything that already works.
 
@@ -77,7 +79,7 @@ Every module follows the same pattern, so new work (multicast, state, AGV) looks
 Do not change `common/`, `node.py` or `membership.py` without telling the group (see *Working rules*).
 
 ### 6. Pick your part
-See *Status* and *Who owns what* below. Open work: ordered multicast, reservation table + catch-up, simulated AGV, optional viewer.
+Read [UPDATES.md](UPDATES.md) for the latest changes and open decisions, then see *Status* and *Who owns what* below. Open work: ordered multicast, reservation table + catch-up, simulated AGV, optional viewer.
 
 ## Architecture (hybrid)
 - **Client-server** between AGVs and controllers: AGVs send reservation requests, controllers grant or deny.
