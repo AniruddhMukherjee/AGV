@@ -135,7 +135,7 @@ Checked against our project proposal (Group03.pdf) and the practical slides (01�
 | Retries and duplicate requests | client-side request IDs | – | to do (`msg_id` exists, unused) | `agv/`, `multicast.py` |
 | Durable local store | log on disk | – | optional (catch-up from peers covers recovery) | – |
 | Logical time | not in proposal | 05 | not used; sequence numbers do the ordering | – |
-| Demo on 2 physical machines | – | 01 | not tested yet (eduroam blocks broadcast) | – |
+| Demo on 2 physical machines | – | 01 | tested on home Wi-Fi (eduroam blocks broadcast) | – |
 
 ### Known gaps to fix (from the slides)
 - No socket timeouts yet (slides 03).
@@ -233,6 +233,7 @@ Each node prints its member list every 5 seconds. Always use `python -m controll
 - Check the startup line `broadcasting to [...]`: the first address should be your network's (e.g. `192.168.29.255`). If your network isn't /24, change `SUBNET_PREFIX` in `common/settings.py`, or set `BROADCAST_ADDR` to the right address.
 - Discovery needs an active network adapter (Wi-Fi on). A VPN or virtual adapters (Hyper-V, WSL, Docker) can send broadcasts out the wrong interface.
 - Several nodes share the discovery port via `SO_REUSEADDR` (and `SO_REUSEPORT` where it exists).
+- Laptops with Windows Mobile Hotspot / Internet Connection Sharing have an extra adapter (`192.168.137.1`). Broadcasts go out of it too, with a different source IP. Nodes therefore advertise their own IP in `HELLO`, `PEER_LIST` and `HEARTBEAT`, and receivers use that instead of the packet's source address (otherwise the stored address flipped every few seconds).
 - After sending UDP to a crashed peer's port, Windows makes the next receive fail with `ConnectionResetError` (WinError 10054). `node.py` ignores it; without that, one dead peer made a node stop receiving entirely.
 
 ## Tests done so far
@@ -248,6 +249,7 @@ Each node prints its member list every 5 seconds. Always use `python -m controll
 | Kill the leader | next highest takes over within ~4 s, term increases |
 | Restart old leader | it takes leadership back with a higher term |
 | Kill a follower | only that node is removed, leader unchanged |
+| Two laptops (C1, C2 on A; C3 on B) | discovery, failover and rejoin work across machines |
 | Split groups (startup broadcasts lost) | two leaders at first; merged under the highest node within ~5 s of the next `HELLO` |
 
 ## Demo scenarios (target)
