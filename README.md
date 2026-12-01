@@ -123,10 +123,10 @@ Checked against our project proposal (Group03.pdf) and the practical slides (01�
 |---|---|---|---|---|
 | Message format, sockets, threads | no middleware | 03 | done | `common/`, `controller/node.py` |
 | Architectural model (hybrid) | AGVs client-server, controllers P2P with a leader | 03 | half: controller P2P side done, AGV clients missing | `controller/` |
-| Dynamic discovery, controllers | `HELLO` broadcast, `PEER_LIST` reply | 04 | done, tested (4 nodes, late join, restart) | `controller/discovery.py` |
+| Dynamic discovery, controllers | `HELLO` broadcast, `PEER_LIST` reply | 04 | done, tested (4 nodes, late join, restart, split groups merge); periodic `HELLO`, subnet broadcast | `controller/discovery.py` |
 | Dynamic discovery, AGVs | AGVs broadcast `HELLO` too | 04 | to do | `agv/` |
 | Failure detection | heartbeats, unreachable after missed beats | 04 | done, tested (crash, restart) | `controller/heartbeat.py` |
-| Leader election | bully (proposal text still mentions Raft: update it) | 07 (not taught yet) | done; tested on Linux, Windows test pending | `controller/election.py` |
+| Leader election | bully (proposal text still mentions Raft: update it) | 07 (not taught yet) | done, tested on Windows | `controller/election.py` |
 | Leader failover keeps reservations | yes | – | half: new leader elected, reservations need multicast | `election.py` + `multicast.py` |
 | Reliable ordered multicast | sequencer, hold-back queue, `NACK`, dedup | 08 (not taught yet) | **next** | `controller/multicast.py` |
 | Replicated reservation table | same commands, same order on every controller | – | to do | `controller/state.py` |
@@ -138,8 +138,6 @@ Checked against our project proposal (Group03.pdf) and the practical slides (01�
 | Demo on 2 physical machines | – | 01 | not tested yet (eduroam blocks broadcast) | – |
 
 ### Known gaps to fix (from the slides)
-- Discovery announces only 3 times at startup; slides 04 suggest periodic announcements so split groups can merge.
-- We broadcast to `255.255.255.255`; the subnet broadcast address (slides 04) is more reliable on laptops with several adapters.
 - No socket timeouts yet (slides 03).
 - Proposal says "cells" and Raft-style voting; the code uses "zones" and bully. Align the report with the code.
 
@@ -149,7 +147,7 @@ AGV/
 ├── common/
 │   ├── messages.py      message types, make / encode / decode (JSON over UDP)
 │   ├── net.py           UDP socket helpers (broadcast, send, receive)
-│   └── settings.py      ports, heartbeat interval and timeout
+│   └── settings.py      ports, broadcast address, HELLO / heartbeat / election timing
 ├── controller/
 │   ├── __main__.py      entry point: python -m controller --id N
 │   ├── node.py          sockets, listener threads, routes messages by type
@@ -171,9 +169,11 @@ AGV/
 - Node IDs: controllers are `C1`, `C2`, ...; AGVs will be `A1`, `A2`, ...
 
 ### Discovery
-1. A new node broadcasts `HELLO` (role + its direct port) three times, 0.5 s apart, because UDP can drop packets.
-2. Every controller that hears it adds the sender and replies directly with `PEER_LIST`: itself, every peer it knows, and the current leader.
-3. The new node merges the list, so it also learns about peers whose `HELLO` replies it missed.
+1. A new node broadcasts `HELLO` (role + its direct port) three times, 0.5 s apart, because UDP can drop packets. After that it re-announces every 5 s (`HELLO_INTERVAL`) for as long as it runs.
+2. A controller that hears a `HELLO` from a node it doesn't know (or a known node on a new port, i.e. restarted) adds it and replies directly with `PEER_LIST`: itself, every peer it knows, the current leader and term. Re-announcements from known nodes get no reply.
+3. The new node merges the list, so it also learns about peers whose `HELLO` replies it missed. Second-hand entries are only added, never refreshed, so a crashed node isn't kept alive by someone else's old list.
+4. **Split groups merge.** A node can't tell "I'm the first" from "my broadcast was lost", so two groups with two leaders can form. The periodic `HELLO` lets them find each other within 5 s; each leader announces itself to newly found controllers, and the bully rules leave one leader.
+5. **Where broadcasts go.** `BROADCAST_ADDR = "auto"` sends to the subnet broadcast of this machine (e.g. `192.168.29.255`, from its IP and `SUBNET_PREFIX`) and to `255.255.255.255` as a fallback. The subnet address leaves through the right adapter even with a VPN or virtual adapters. Each node prints the addresses it uses at startup.
 
 ### Election (bully)
 - Rank = (last applied sequence number, node number); higher wins. Until multicast exists the sequence number is 0, so the highest node number wins.
@@ -230,6 +230,7 @@ Each node prints its member list every 5 seconds. Always use `python -m controll
 
 ### Windows notes
 - Allow Python through Windows Defender Firewall the first time, or broadcasts are blocked.
+- Check the startup line `broadcasting to [...]`: the first address should be your network's (e.g. `192.168.29.255`). If your network isn't /24, change `SUBNET_PREFIX` in `common/settings.py`, or set `BROADCAST_ADDR` to the right address.
 - Discovery needs an active network adapter (Wi-Fi on). A VPN or virtual adapters (Hyper-V, WSL, Docker) can send broadcasts out the wrong interface.
 - Several nodes share the discovery port via `SO_REUSEADDR` (and `SO_REUSEPORT` where it exists).
 - After sending UDP to a crashed peer's port, Windows makes the next receive fail with `ConnectionResetError` (WinError 10054). `node.py` ignores it; without that, one dead peer made a node stop receiving entirely.
@@ -243,9 +244,11 @@ Each node prints its member list every 5 seconds. Always use `python -m controll
 | Kill one controller | the others remove only that node within ~3 s |
 | Restart it | rejoins on a new port, nobody removed afterwards |
 | Kill two of three | the survivor removes both |
-| Election at startup | highest ID becomes leader (Linux; Windows pending) |
+| Election at startup | highest ID becomes leader (tested on Windows) |
 | Kill the leader | next highest takes over within ~4 s, term increases |
 | Restart old leader | it takes leadership back with a higher term |
+| Kill a follower | only that node is removed, leader unchanged |
+| Split groups (startup broadcasts lost) | two leaders at first; merged under the highest node within ~5 s of the next `HELLO` |
 
 ## Demo scenarios (target)
 1. Start 3 controllers and 2 AGVs; they find each other with no IPs configured.

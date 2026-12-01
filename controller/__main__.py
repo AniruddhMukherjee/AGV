@@ -3,6 +3,7 @@
 import argparse
 import time
 
+from common.net import broadcast_addresses
 from controller.discovery import Discovery
 from controller.election import Election
 from controller.heartbeat import Heartbeat
@@ -17,14 +18,14 @@ def main():
     node = Node(f"C{args.id}", role="controller")
     discovery = Discovery(node)
     heartbeat = Heartbeat(node)
-    election = Election(node, heartbeat)
+    election = Election(node, heartbeat, discovery)
     # Later: multicast, state get created here the same way.
 
     node.start()
     discovery.start()
     heartbeat.start()
     election.start()
-    print(f"[{node.node_id}] started, unicast port {node.port}")
+    print(f"[{node.node_id}] started, unicast port {node.port}, broadcasting to {broadcast_addresses()}")
 
     try:
         while True:

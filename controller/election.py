@@ -20,7 +20,8 @@ An election starts when:
   - a node has started up and discovery has had STARTUP_WAIT seconds,
   - heartbeat reports that the leader died,
   - a lower-ranked node sends us ELECTION (we answer and take over), or
-  - a lower-ranked node claims to be leader.
+  - a lower-ranked node claims to be leader (also how two split groups merge:
+    each leader announces itself to newly discovered controllers).
 
 Steps for the node running the election:
   1. Send ELECTION (with own rank) to every controller.
@@ -42,13 +43,14 @@ def node_number(node_id: str) -> int:
 
 
 class Election:
-    def __init__(self, node, heartbeat, last_seq=lambda: 0):
+    def __init__(self, node, heartbeat, discovery, last_seq=lambda: 0):
         """last_seq: function returning this node's last applied sequence number
         (multicast will provide it later)."""
         self.node = node
         self.last_seq = last_seq
         self._lock = threading.Lock()
         self._running = False
+        self._has_run = False                # set by the first election, whatever triggered it
         self._got_answer = threading.Event()
         self._got_coordinator = threading.Event()
 
@@ -56,6 +58,7 @@ class Election:
         node.on(messages.ANSWER, self.handle_answer)
         node.on(messages.COORDINATOR, self.handle_coordinator)
         heartbeat.on_peer_dead(self.handle_peer_dead)
+        discovery.on_new_peer(self.handle_new_peer)
 
     # --- helpers ---------------------------------------------------------
     def my_rank(self) -> tuple:
@@ -73,15 +76,22 @@ class Election:
 
     # --- starting --------------------------------------------------------
     def start(self) -> None:
-        timer = threading.Timer(STARTUP_WAIT, self.start_election)
+        timer = threading.Timer(STARTUP_WAIT, self._startup_election)
         timer.daemon = True                  # don't block Ctrl+C during the first seconds
         timer.start()
+
+    def _startup_election(self) -> None:
+        # Skip if an election already ran before the timer fired (e.g. the current leader
+        # announced itself to us on discovery). Otherwise every join cost two elections.
+        if not self._has_run:
+            self.start_election()
 
     def start_election(self) -> None:
         with self._lock:
             if self._running:
                 return                       # one election at a time
             self._running = True
+            self._has_run = True
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self) -> None:
@@ -151,6 +161,15 @@ class Election:
         self._got_coordinator.set()
         if changed:
             print(f"[{self.node.node_id}] new leader: {msg['leader']} (term {m.term})")
+
+    def handle_new_peer(self, node_id: str, role: str) -> None:
+        # Tell every newly found controller who leads here. If two groups were split, each
+        # leader announces itself to the other group; the lower-ranked side then hands over
+        # through the normal bully rules (see handle_coordinator).
+        if role == "controller" and self.is_leader():
+            peer = self.node.membership.get(node_id)
+            if peer:
+                self._announce_again(peer["addr"])
 
     def handle_peer_dead(self, node_id: str, role: str) -> None:
         # membership.remove() already cleared leader_id if the dead node was leader

@@ -10,45 +10,83 @@ What goes here:
 
 """Dynamic discovery over UDP broadcast. No fixed IPs, no registry.
 
-1. A new node broadcasts HELLO with its role and unicast port (a few times, UDP can drop packets).
-2. Every controller that hears it adds the sender and replies directly with PEER_LIST:
-   its own entry, all peers it knows, and the current leader.
+1. A new node broadcasts HELLO with its role and unicast port: a few times quickly at startup
+   (UDP can drop packets), then every HELLO_INTERVAL seconds for as long as it runs.
+   The HELLO carries the sender's own IP; receivers use it instead of the packet's source IP.
+2. A controller that hears a HELLO from a node it does not know yet (or a known node on a new port,
+   i.e. restarted) adds it and replies directly with PEER_LIST: itself, all peers it knows,
+   the current leader and term. Re-announcements from known nodes get no reply.
 3. The new node merges that list into its membership table.
+
+Why re-announce: a node cannot tell "I am the first" from "my broadcast was lost".
+If two groups form, the periodic HELLO lets them find each other within HELLO_INTERVAL;
+election then merges them under one leader (see on_new_peer in election.py).
 """
 
 import threading
 import time
 
 from common import messages
-
-HELLO_REPEATS = 3
-HELLO_GAP = 0.5      # seconds between repeated HELLOs
+from common.net import local_ip
+from common.settings import HELLO_INTERVAL, HELLO_STARTUP_GAP, HELLO_STARTUP_REPEATS
 
 
 class Discovery:
     def __init__(self, node):
         self.node = node
+        self._new_peer_callbacks = []
         node.on(messages.HELLO, self.handle_hello)
         node.on(messages.PEER_LIST, self.handle_peer_list)
+
+    def on_new_peer(self, callback) -> None:
+        """callback(node_id, role) runs whenever a node we did not know is added."""
+        self._new_peer_callbacks.append(callback)
+
+    def _notify_new(self, node_id: str, role: str) -> None:
+        for callback in self._new_peer_callbacks:
+            try:
+                callback(node_id, role)
+            except Exception as e:
+                print(f"[{self.node.node_id}] error in new-peer callback: {e}")
 
     def start(self) -> None:
         threading.Thread(target=self._announce, daemon=True).start()
 
+    def _send_hello(self) -> None:
+        self.node.broadcast(self.node.make(messages.HELLO, role=self.node.role,
+                                           ip=local_ip(), port=self.node.port))
+
     def _announce(self) -> None:
-        for _ in range(HELLO_REPEATS):
-            self.node.broadcast(self.node.make(messages.HELLO, role=self.node.role, port=self.node.port))
-            time.sleep(HELLO_GAP)
+        for _ in range(HELLO_STARTUP_REPEATS):
+            self._send_hello()
+            time.sleep(HELLO_STARTUP_GAP)
+        while self.node.running.is_set():
+            time.sleep(HELLO_INTERVAL)
+            self._send_hello()
 
     def handle_hello(self, msg: dict, addr) -> None:
-        peer_addr = (addr[0], msg["port"])            # IP from the packet, port from the message
-        if self.node.membership.add_or_update(msg["sender"], peer_addr, msg["role"]):
-            print(f"[{self.node.node_id}] discovered {msg['sender']} ({msg['role']}) at {peer_addr}")
+        sender = msg["sender"]
+        # Use the IP the sender advertises, not the packet's source IP: a laptop with several
+        # adapters (e.g. Windows Mobile Hotspot, 192.168.137.1) sends the same HELLO out of each,
+        # with different source IPs, which made the address flip back and forth.
+        peer_addr = (msg.get("ip") or addr[0], msg["port"])
+        known = self.node.membership.get(sender)
+        if known is not None and known["addr"] == peer_addr:
+            self.node.membership.touch(sender)        # just a re-announcement: no reply needed
+            return
+
+        self.node.membership.add_or_update(sender, peer_addr, msg["role"])
+        if known is None:
+            print(f"[{self.node.node_id}] discovered {sender} ({msg['role']}) at {peer_addr}")
+            self._notify_new(sender, msg["role"])
+        else:
+            print(f"[{self.node.node_id}] {sender} restarted, now at {peer_addr}")
 
         if self.node.role != "controller":
             return                                    # only controllers answer
         reply = self.node.make(
             messages.PEER_LIST,
-            me={"id": self.node.node_id, "port": self.node.port, "role": self.node.role},
+            me={"id": self.node.node_id, "ip": local_ip(), "port": self.node.port, "role": self.node.role},
             peers=self.node.membership.as_wire_list(),
             leader=self.node.membership.leader_id,
             term=self.node.membership.term,
@@ -58,11 +96,16 @@ class Discovery:
     def handle_peer_list(self, msg: dict, addr) -> None:
         me = msg["me"]
         m = self.node.membership
-        if m.add_or_update(me["id"], (addr[0], me["port"]), me["role"]):
+        if m.add_or_update(me["id"], (me.get("ip") or addr[0], me["port"]), me["role"]):
             print(f"[{self.node.node_id}] discovered {me['id']} ({me['role']}) via PEER_LIST")
+            self._notify_new(me["id"], me["role"])
         for p in msg["peers"]:
-            if m.add_or_update(p["id"], p["addr"], p["role"]):
+            # Second-hand entries are only added, never refreshed: the sender may still list
+            # a node that already crashed, and refreshing would keep it alive here.
+            if m.get(p["id"]) is None and p["id"] != self.node.node_id:
+                m.add_or_update(p["id"], p["addr"], p["role"])
                 print(f"[{self.node.node_id}] learned about {p['id']} ({p['role']}) from {me['id']}")
+                self._notify_new(p["id"], p["role"])
         if msg.get("term", 0) > m.term:
             m.term = msg["term"]          # so a restarted node never starts with an old term
         if msg.get("leader") and m.leader_id is None:

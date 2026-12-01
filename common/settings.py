@@ -1,7 +1,13 @@
 """Shared settings. Change values here, not in individual modules."""
 
 DISCOVERY_PORT = 50000          # UDP broadcast port for HELLO / PEER_LIST
-BROADCAST_ADDR = "255.255.255.255"
+BROADCAST_ADDR = "auto"         # "auto": subnet broadcast of this machine + 255.255.255.255
+                                # or set a fixed address, e.g. "192.168.29.255"
+SUBNET_PREFIX = 24              # used for "auto"; most home routers and hotspots use /24
+                                # (an iPhone hotspot uses /28 -> set 28)
+HELLO_STARTUP_REPEATS = 3       # quick HELLOs at startup (UDP can drop packets)
+HELLO_STARTUP_GAP = 0.5         # seconds between them
+HELLO_INTERVAL = 5.0            # then re-announce this often, so split groups find each other
 
 HEARTBEAT_INTERVAL = 1.0        # seconds between heartbeats
 HEARTBEAT_TIMEOUT = 3.0         # missed for this long -> node is unreachable

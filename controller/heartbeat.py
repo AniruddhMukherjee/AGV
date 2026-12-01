@@ -24,6 +24,7 @@ import threading
 import time
 
 from common import messages
+from common.net import local_ip
 from common.settings import HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT
 
 
@@ -41,7 +42,7 @@ class Heartbeat:
 
     def _loop(self) -> None:
         while self.node.running.is_set():
-            beat = self.node.make(messages.HEARTBEAT, role=self.node.role, port=self.node.port)
+            beat = self.node.make(messages.HEARTBEAT, role=self.node.role, ip=local_ip(), port=self.node.port)
             for node_id, peer in self.node.membership.peers().items():
                 self.node.send(beat, peer["addr"])
             self._check_timeouts()
@@ -63,7 +64,7 @@ class Heartbeat:
         sender = msg["sender"]
         # A heartbeat from someone we don't know (e.g. we removed them during a network hiccup,
         # or missed their HELLO): add them back instead of ignoring them.
-        if self.node.membership.add_or_update(sender, (addr[0], msg["port"]), msg["role"]):
+        if self.node.membership.add_or_update(sender, (msg.get("ip") or addr[0], msg["port"]), msg["role"]):
             print(f"[{self.node.node_id}] {sender} ({msg['role']}) is back (heard its heartbeat)")
         else:
             self.node.membership.touch(sender)
