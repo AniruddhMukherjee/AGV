@@ -16,5 +16,6 @@ STARTUP_WAIT = 2.0              # let discovery settle before the first election
 ANSWER_TIMEOUT = 1.0            # wait this long for ANSWER after sending ELECTION
 COORDINATOR_TIMEOUT = 3.0       # after an ANSWER, wait this long for COORDINATOR, else retry
 
-MIN_CONTROLLERS = 3             # needed for a majority after one failure
+MIN_CONTROLLERS = 3             # majority is never computed over fewer than this
+SYNC_INTERVAL = 1.0             # leader announces the end of its log this often
 BUFFER_SIZE = 65535

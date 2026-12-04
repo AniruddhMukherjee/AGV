@@ -93,7 +93,7 @@ Diagram: `docs/architecture.png`
 |---|---|---|
 | Dynamic discovery *(done)* | New controllers and AGVs broadcast `HELLO` over UDP. Existing controllers reply with `PEER_LIST` (members + current leader). | `controller/discovery.py` |
 | Leader election *(done)* | Bully election, run when the leader's heartbeats stop. Nodes are compared by *(last applied sequence number, node ID)*, so the node with the most up-to-date log wins. | `controller/election.py`, `controller/heartbeat.py` |
-| Reliable ordered multicast *(to do)* | The leader gives each request a global sequence number and multicasts it. Followers apply entries strictly in order, buffer out-of-order ones, and send `NACK` for gaps. Duplicates are dropped by request ID. | `controller/multicast.py` |
+| Reliable ordered multicast *(done)* | The leader gives each request a global sequence number and multicasts it. Followers apply entries strictly in order, buffer out-of-order ones, and send `NACK` for gaps. Duplicates are dropped by request ID. | `controller/multicast.py` |
 | Fault tolerance *(heartbeat done)* | Heartbeat failure detection, leader failover, release of locks held by crashed AGVs, and log catch-up for restarted nodes. | `controller/state.py`, `controller/heartbeat.py` |
 
 ## Design rules (keep the replicas identical)
@@ -111,10 +111,12 @@ Diagram: `docs/architecture.png`
 | `HEARTBEAT` | every node → every known peer | liveness (1 s interval, 3 s timeout) |
 | `ELECTION` / `ANSWER` / `COORDINATOR` | controller ↔ controller | bully election |
 | `RESERVE` / `RELEASE` | AGV → controller → leader | request or free a zone |
-| `SEQ` | leader → followers | sequenced command |
-| `ACK` / `NACK` | follower → leader | confirm entry / ask for missing entries |
+| `SUBMIT` | follower → leader | forward a command to be sequenced |
+| `SEQ` | leader → followers | sequenced command (entry + leader's current term) |
+| `SYNC` | leader → followers, every 1 s | "my log ends at #N" (lets followers spot lost entries) |
+| `ACK` / `NACK` | follower → leader | "applied up to #N" / "send #A..#B again" |
 | `GRANT` / `DENY` | controller → AGV | reply to a request |
-| `CATCHUP` | restarted node → peers | "my last applied sequence is N, send the rest" |
+| `CATCHUP` | – | reserved; catch-up is done with `SYNC` + `NACK` |
 
 Exact field formats: `common/messages.py`
 
@@ -130,10 +132,10 @@ Checked against our project proposal (Group03.pdf) and the practical slides (01�
 | Failure detection | heartbeats, unreachable after missed beats | 04 | done, tested (crash, restart) | `controller/heartbeat.py` |
 | Leader election | bully (proposal text still mentions Raft: update it) | 07 (not taught yet) | done, tested on Windows | `controller/election.py` |
 | Leader failover keeps reservations | yes | – | half: new leader elected, reservations need multicast | `election.py` + `multicast.py` |
-| Reliable ordered multicast | sequencer, hold-back queue, `NACK`, dedup | 08 (not taught yet) | **next** | `controller/multicast.py` |
+| Reliable ordered multicast | sequencer, hold-back queue, `NACK`, dedup | 08 (not taught yet) | done (sequencer, hold-back, `SYNC`/`NACK` repair, `ACK` + majority commit); tested on Linux, Windows test pending | `controller/multicast.py` |
 | Replicated reservation table | same commands, same order on every controller | – | to do | `controller/state.py` |
 | Release a dead AGV's zones | after heartbeat timeout | – | to do (hook `on_peer_dead` exists) | `controller/state.py` |
-| Catch-up for rejoining nodes | send last sequence number, replay missing entries | – | to do | `controller/state.py` |
+| Catch-up for rejoining nodes | send last sequence number, replay missing entries | – | done for the log (`SYNC` + `NACK`); table rebuilt by replaying it once `state.py` exists | `controller/multicast.py` |
 | Retries and duplicate requests | client-side request IDs | – | to do (`msg_id` exists, unused) | `agv/`, `multicast.py` |
 | Durable local store | log on disk | – | optional (catch-up from peers covers recovery) | – |
 | Logical time | not in proposal | 05 | not used; sequence numbers do the ordering | – |
@@ -156,7 +158,8 @@ AGV/
 │   ├── membership.py    thread-safe peer table + leader_id + term
 │   ├── discovery.py     HELLO / PEER_LIST
 │   ├── heartbeat.py     HEARTBEAT, timeout detection, on_peer_dead callbacks
-│   └── election.py      bully election (ELECTION / ANSWER / COORDINATOR), leader terms
+│   ├── election.py      bully election (ELECTION / ANSWER / COORDINATOR), leader terms
+│   └── multicast.py     sequencer-based total order: SUBMIT / SEQ / SYNC / ACK / NACK
 ├── agv/                 simulated vehicle (to do)
 ├── viewer/              optional display
 ├── tests/
@@ -182,6 +185,15 @@ AGV/
 - Triggers: 2 s after startup, when heartbeat reports the leader dead, when a lower node sends `ELECTION`, or when a lower node claims to be leader.
 - The node sends `ELECTION` to all controllers. Higher-ranked nodes reply `ANSWER` and run their own election. No `ANSWER` within 1 s: it becomes leader and sends `COORDINATOR`. `ANSWER` but no `COORDINATOR` within 3 s: it retries.
 - Every new leader increments the term. A `COORDINATOR` with an older term is ignored. `PEER_LIST` carries the term, so a restarted node never starts from an old one.
+
+### Ordered multicast
+1. Any controller can submit a command; followers forward it to the leader (`SUBMIT`).
+2. The leader gives it the next sequence number, applies it, and sends `SEQ` to all followers.
+3. Followers apply strictly in order. Early entries wait in a hold-back queue; a gap triggers `NACK` and the leader resends.
+4. Every second the leader sends `SYNC` with the end of its log, so a follower that missed the *last* entry, or restarted with an empty log, notices and catches up with `NACK`.
+5. Followers send cumulative `ACK`s. An entry is committed once a majority has it. Majority = more than half of max(3, most controllers seen this run); it never shrinks when nodes crash, so two isolated halves can't both commit.
+6. Duplicates: entries already applied are ignored; a request ID submitted twice gets one sequence number.
+7. The election rank uses the last applied sequence number, so a restarted node with an empty log can't win against a node with the full log.
 
 ### Heartbeat
 - Every `HEARTBEAT_INTERVAL` (1 s) each node sends `HEARTBEAT` to all known peers.
@@ -228,7 +240,11 @@ python -m controller --id 1
 python -m controller --id 2
 python -m controller --id 3
 ```
-Each node prints its member list every 5 seconds. Always use `python -m controller`; running `controller/__main__.py` directly breaks the `common` imports.
+Each node prints its member list, leader, term and log position every 5 seconds.
+
+Testing flags:
+- `--test-multicast`: this node submits a numbered TEST command every 3 s (use on one node).
+- `--drop 0.3`: when this node is leader, it drops 30 % of `SEQ` messages on purpose, to show `NACK` repair. Always use `python -m controller`; running `controller/__main__.py` directly breaks the `common` imports.
 
 ### Windows notes
 - Allow Python through Windows Defender Firewall the first time, or broadcasts are blocked.
@@ -252,6 +268,10 @@ Each node prints its member list every 5 seconds. Always use `python -m controll
 | Restart old leader | it takes leadership back with a higher term |
 | Kill a follower | only that node is removed, leader unchanged |
 | Two laptops (C1, C2 on A; C3 on B) | discovery, failover and rejoin work across machines |
+| Multicast: C1 submits, C3 leads | every node delivers #1, #2, #3 ... in the same order; leader prints `committed #N` |
+| Multicast with `--drop 0.4` on the leader | followers notice the gap, send `NACK`, receive the entry; order unchanged |
+| Kill the leader during multicast | new leader continues numbering from its log (#7 after #6) |
+| Restart a controller | it catches up #1..#N via `SYNC` + `NACK` before winning back leadership |
 | Split groups (startup broadcasts lost) | two leaders at first; merged under the highest node within ~5 s of the next `HELLO` |
 
 ## Demo scenarios (target)

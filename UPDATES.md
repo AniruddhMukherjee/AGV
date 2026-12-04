@@ -5,6 +5,20 @@ For what the project is and how to run it, see [README.md](README.md).
 
 ---
 
+## 2026-12-04: Reliable ordered multicast
+
+- New `controller/multicast.py`: the leader is the sequencer. Followers forward commands (`SUBMIT`); the leader numbers them and sends `SEQ`; followers apply strictly in order with a hold-back queue.
+- Lost messages: the leader sends `SYNC` ("my log ends at #N") every second; followers that are behind or see a gap send `NACK` and get the entries again. The same mechanism catches up a restarted node.
+- Cumulative `ACK`s; an entry is committed once a majority has it.
+- Decisions taken (see the open decisions below): full log kept in memory; a new leader continues from its own log; majority = more than half of max(3, most controllers seen this run).
+- Election rank now uses the real last sequence number.
+- Testing flags: `--test-multicast`, `--drop 0.3`.
+- Tested on Linux: same order on all nodes, `NACK` repair with 40 % drops, leader failover mid-stream, restarted node catches up. Windows test pending.
+- New message types `SUBMIT` and `SYNC` (`common/messages.py`); new settings `SYNC_INTERVAL`, `MIN_CONTROLLERS` meaning updated.
+- Known: commands submitted while there is no leader (a few seconds during failover) are dropped; AGVs will retry with the same request ID.
+
+---
+
 ## 2026-12-02: Status check against the team's Notion pages
 
 Compared the code with Aniruddh's Notion pages ("Aniruddh", "STUFF TO LEARN", "Other options").
@@ -27,7 +41,7 @@ Compared the code with Aniruddh's Notion pages ("Aniruddh", "STUFF TO LEARN", "O
 | 2. Dynamic discovery | done; announce + listen, node list, silent nodes removed, two machines, non-eduroam network |
 | 3. Logical time | not in code; sequence numbers do the ordering. Decide: add Lamport timestamps or explain the sequencer |
 | 4. Leader election | done; dead-leader detection, bully, failover, simultaneous elections resolve. Compare with lecture slides (09.12) |
-| 5. Reliable ordered multicast | next |
+| 5. Reliable ordered multicast | done 2026-12-04 (see above) |
 | 6. Putting it together | partly; rejoin works, catch-up does not; demo scenarios drafted; updated form, diagram and report to do |
 
 Personal items on that page (type it yourself, debug drill, rebuild from memory, "I can explain every part of the system") are for each member to tick.

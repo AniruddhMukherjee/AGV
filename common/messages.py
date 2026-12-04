@@ -39,14 +39,16 @@ RELEASE = "RELEASE"
 GRANT = "GRANT"
 DENY = "DENY"
 # Ordered multicast
-SEQ = "SEQ"
-ACK = "ACK"
-NACK = "NACK"
-CATCHUP = "CATCHUP"
+SUBMIT = "SUBMIT"      # follower -> leader: "please sequence this command"
+SEQ = "SEQ"            # leader -> followers: one numbered log entry
+ACK = "ACK"            # follower -> leader: "I have applied everything up to #N"
+NACK = "NACK"          # follower -> leader: "I am missing #A..#B, send them again"
+SYNC = "SYNC"          # leader -> followers, every second: "my log ends at #N"
+CATCHUP = "CATCHUP"    # (reserved; catch-up is done with SYNC + NACK)
 
 ALL_TYPES = {
     HELLO, PEER_LIST, HEARTBEAT, ELECTION, ANSWER, COORDINATOR,
-    RESERVE, RELEASE, GRANT, DENY, SEQ, ACK, NACK, CATCHUP,
+    RESERVE, RELEASE, GRANT, DENY, SUBMIT, SEQ, ACK, NACK, SYNC, CATCHUP,
 }
 
 
