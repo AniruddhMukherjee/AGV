@@ -13,7 +13,7 @@ For what the project is and how to run it, see [README.md](README.md).
 - Decisions taken (see the open decisions below): full log kept in memory; a new leader continues from its own log; majority = more than half of max(3, most controllers seen this run).
 - Election rank now uses the real last sequence number.
 - Testing flags: `--test-multicast`, `--drop 0.3`.
-- Tested on Linux: same order on all nodes, `NACK` repair with 40 % drops, leader failover mid-stream, restarted node catches up. Windows test pending.
+- Tested on Linux: same order on all nodes, `NACK` repair with 40 % drops, leader failover mid-stream, restarted node catches up. Tested on Windows.
 - New message types `SUBMIT` and `SYNC` (`common/messages.py`); new settings `SYNC_INTERVAL`, `MIN_CONTROLLERS` meaning updated.
 - Known: commands submitted while there is no leader (a few seconds during failover) are dropped; AGVs will retry with the same request ID.
 
