@@ -27,6 +27,7 @@ Every sequence number mapped to the same command on all three VMs (e.g. #42 = n4
 - **Commit log:** a new leader re-confirming many entries now prints one line, `committed #1..#51 (51 entries, ...)`.
 - **Merged log lines:** threads printing at the same time could merge two lines. New `common/log.py` with a thread-safe `log()`, used everywhere in `controller/`.
 - Files: `common/log.py` (new), `common/settings.py`, `controller/multicast.py`, and the `print` → `log` change in all controller files.
+- **Retested on the three VMs (commit `5fc3da9`):** C3 caught up 72 entries with 1 `NACK` and 72 resends (before: one `NACK` per entry, about 990 resends for 44 entries); after a network split it caught up 24 entries with 1 `NACK`. Re-confirmations print one line (`committed #1..#73 (73 entries, ...)`), no merged log lines. All other tests unchanged; all three VMs agree (#38 = n41, #102 = n107, #136 = n141).
 
 ---
 
