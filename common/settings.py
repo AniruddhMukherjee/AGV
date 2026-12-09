@@ -20,3 +20,5 @@ MIN_CONTROLLERS = 3             # majority is never computed over fewer than thi
 SYNC_INTERVAL = 1.0             # leader announces the end of its log this often
 NACK_RETRY = 1.0                # don't repeat a NACK for the same range sooner than this
 BUFFER_SIZE = 65535
+
+AGV_RELEASE_GRACE = 5.0         # an AGV gone this long (after heartbeat removed it) loses its zones

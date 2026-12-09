@@ -100,7 +100,7 @@ Diagram: `docs/architecture.png`
 1. **Only the leader changes state.** Every change, including releasing a dead AGV's zones, is a sequenced command (`RESERVE`, `RELEASE`). No node changes its table on its own timeout.
 2. **Grant only after a majority has the entry.** The leader replies to an AGV only after a majority of controllers have acknowledged the sequenced entry, so a grant survives a leader crash.
 3. **Every leader has a term number.** Messages from an older term are ignored, so a restarted old leader can't hand out sequence numbers.
-4. **No circular waiting.** *(Pick one and delete the other:)* an AGV reserves its whole path at once / AGVs reserve zones in a fixed global order.
+4. **No circular waiting.** An AGV reserves its whole path at once (all-or-nothing `RESERVE` of several zones). It never holds some zones while waiting for others, so a deadlock cannot form.
 5. **At least 3 controllers** so a majority still exists after one failure.
 
 ## Message types
@@ -110,12 +110,12 @@ Diagram: `docs/architecture.png`
 | `PEER_LIST` | controller → new node | current members and leader |
 | `HEARTBEAT` | every node → every known peer | liveness (1 s interval, 3 s timeout) |
 | `ELECTION` / `ANSWER` / `COORDINATOR` | controller ↔ controller | bully election |
-| `RESERVE` / `RELEASE` | AGV → controller → leader | request or free a zone |
+| `RESERVE` / `RELEASE` | AGV → controller (followers forward to the leader) | request or free a list of zones (`zones`, `req_id`) |
 | `SUBMIT` | follower → leader | forward a command to be sequenced |
 | `SEQ` | leader → followers | sequenced command (entry + leader's current term) |
 | `SYNC` | leader → followers, every 1 s | "my log ends at #N" (lets followers spot lost entries) |
 | `ACK` / `NACK` | follower → leader | "applied up to #N" / "send #A..#B again" |
-| `GRANT` / `DENY` | controller → AGV | reply to a request |
+| `GRANT` / `DENY` | leader → AGV, after commit | answer with `req_id`, `seq`, and on `DENY` which AGV holds which zone (`conflicts`) |
 | `CATCHUP` | – | reserved; catch-up is done with `SYNC` + `NACK` |
 
 Exact field formats: `common/messages.py`
@@ -126,17 +126,17 @@ Checked against our project proposal (Group03.pdf) and the practical slides (01�
 | Topic | Proposal | Slides | State | Where |
 |---|---|---|---|---|
 | Message format, sockets, threads | no middleware | 03 | done | `common/`, `controller/node.py` |
-| Architectural model (hybrid) | AGVs client-server, controllers P2P with a leader | 03 | half: controller P2P side done, AGV clients missing | `controller/` |
+| Architectural model (hybrid) | AGVs client-server, controllers P2P with a leader | 03 | mostly: controller P2P side and the controller side of client-server done; tested with `tests/fake_agv.py`; real AGV client to do | `controller/`, `agv/` |
 | Dynamic discovery, controllers | `HELLO` broadcast, `PEER_LIST` reply | 04 | done, tested (4 nodes, late join, restart, split groups merge); periodic `HELLO`, subnet broadcast | `controller/discovery.py` |
 | Dynamic discovery, AGVs | AGVs broadcast `HELLO` too | 04 | to do | `agv/` |
 | Failure detection | heartbeats, unreachable after missed beats | 04 | done, tested (crash, restart) | `controller/heartbeat.py` |
 | Leader election | bully (proposal text still mentions Raft: update it) | 07 (not taught yet) | done, tested on Windows | `controller/election.py` |
 | Leader failover keeps reservations | yes | – | half: new leader elected, reservations need multicast | `election.py` + `multicast.py` |
 | Reliable ordered multicast | sequencer, hold-back queue, `NACK`, dedup | 08 (not taught yet) | done (sequencer, hold-back, `SYNC`/`NACK` repair, `ACK` + majority commit); tested on Windows and three Linux VMs | `controller/multicast.py` |
-| Replicated reservation table | same commands, same order on every controller | – | to do | `controller/state.py` |
-| Release a dead AGV's zones | after heartbeat timeout | – | to do (hook `on_peer_dead` exists) | `controller/state.py` |
+| Replicated reservation table | same commands, same order on every controller | – | done; all-or-nothing reservation of a path; rebuilt from the log after a restart | `controller/state.py` |
+| Release a dead AGV's zones | after heartbeat timeout | – | done; leader issues a sequenced `RELEASE_ALL` after `AGV_RELEASE_GRACE` (5 s) | `controller/state.py` |
 | Catch-up for rejoining nodes | send last sequence number, replay missing entries | – | done for the log (`SYNC` + `NACK`); table rebuilt by replaying it once `state.py` exists | `controller/multicast.py` |
-| Retries and duplicate requests | client-side request IDs | – | to do (`msg_id` exists, unused) | `agv/`, `multicast.py` |
+| Retries and duplicate requests | client-side request IDs | – | done on the controller side: a retried `req_id` is ordered once and the stored answer is re-sent; fake AGV retries via the next controller | `controller/state.py`, `tests/fake_agv.py` |
 | Durable local store | log on disk | – | optional (catch-up from peers covers recovery) | – |
 | Logical time | not in proposal | 05 | not used; sequence numbers do the ordering | – |
 | Demo on 2 physical machines | – | 01 | tested on home Wi-Fi: two Windows laptops, and three Linux VMs (eduroam blocks broadcast) | – |
@@ -160,10 +160,12 @@ AGV/
 │   ├── discovery.py     HELLO / PEER_LIST
 │   ├── heartbeat.py     HEARTBEAT, timeout detection, on_peer_dead callbacks
 │   ├── election.py      bully election (ELECTION / ANSWER / COORDINATOR), leader terms
-│   └── multicast.py     sequencer-based total order: SUBMIT / SEQ / SYNC / ACK / NACK
+│   ├── multicast.py     sequencer-based total order: SUBMIT / SEQ / SYNC / ACK / NACK
+│   └── state.py         replicated reservation table, GRANT / DENY, releases zones of crashed AGVs
 ├── agv/                 simulated vehicle (to do)
 ├── viewer/              optional display
 ├── tests/
+│   └── fake_agv.py      stand-in AGV: discovers controllers, reserves zones, retries, can crash
 └── docs/
 ```
 
@@ -195,6 +197,14 @@ AGV/
 5. Followers send cumulative `ACK`s. An entry is committed once a majority has it. Majority = more than half of max(3, most controllers seen this run); it never shrinks when nodes crash, so two isolated halves can't both commit.
 6. Duplicates: entries already applied are ignored; a request ID submitted twice gets one sequence number.
 7. The election rank uses the last applied sequence number, so a restarted node with an empty log can't win against a node with the full log.
+
+### Reservation table
+1. An AGV sends `RESERVE {zones, req_id}` to the leader (a follower forwards it unchanged and remembers where to answer).
+2. The leader submits it to the ordered log. Every controller applies it in log order: **granted only if every zone is free or already held by that AGV**, otherwise denied. All-or-nothing, so an AGV never waits while holding zones (deadlock rule).
+3. After commit (majority), the leader replies `GRANT` or `DENY`. `RELEASE` frees zones the same way.
+4. **Retries:** an AGV without an answer resends with the same `req_id` to the next controller. A request already in the log is not ordered again; the stored answer is re-sent. Answers may arrive twice (e.g. a new leader re-confirming); the AGV matches them by `req_id`.
+5. **Crashed AGVs:** the leader checks every second which AGVs hold zones. One missing from the membership table for `AGV_RELEASE_GRACE` (5 s) gets a sequenced `RELEASE_ALL`, so every copy frees its zones at the same point in the order.
+6. The table is only changed by log entries, so a restarted controller rebuilds it by catching up the log.
 
 ### Heartbeat
 - Every `HEARTBEAT_INTERVAL` (1 s) each node sends `HEARTBEAT` to all known peers.
@@ -243,6 +253,13 @@ python -m controller --id 3
 ```
 Each node prints its member list, leader, term and log position every 5 seconds.
 
+Fake AGV (stand-in until the real AGV client exists), from the repo root while controllers run:
+```
+python tests/fake_agv.py --id A1 --zones Z1,Z2 --hold 10      # reserve, hold 10 s, release
+python tests/fake_agv.py --id A2 --zones Z3 --hold 5 --crash  # reserve, then exit without releasing
+```
+Start two fake AGVs for the same zone at the same moment to see exactly one `GRANTED` and one `DENIED`.
+
 Testing flags:
 - `--test-multicast`: this node submits a numbered TEST command every 3 s (use on one node).
 - `--drop 0.3`: when this node is leader, it drops 30 % of `SEQ` messages on purpose, to show `NACK` repair. Always use `python -m controller`; running `controller/__main__.py` directly breaks the `common` imports.
@@ -280,6 +297,12 @@ Testing flags:
 | Restart a controller | it catches up #1..#N via `SYNC` + `NACK` before winning back leadership |
 | Three Linux VMs (VirtualBox, bridged) | discovery, multicast with drops, failover, restart catch-up, real network split all work |
 | Network split (`ip link set eth0 down`) | majority side elects a new leader and continues; isolated old leader commits nothing; after reconnecting it follows the new leader (higher term) and catches up |
+| Fake AGV reserves Z1+Z2, then releases | `GRANTED` (#1), every controller applies #1 and #2 identically |
+| Two AGVs request Z3 at the same moment | exactly one `GRANTED`, the other `DENIED` with `held: {'Z3': 'A3'}`; same decision on every controller |
+| AGV crashes while holding Z5 | ~8 s later the leader issues `RELEASE_ALL A4`; every controller frees Z5 |
+| Leader killed while an AGV holds Z6 | new leader has the same table; the AGV's `RELEASE` to the dead leader times out, the retry via a follower is forwarded and succeeds |
+| Same `req_id` sent three times | ordered once (#1), answered three times with `GRANT #1` |
+| Controller restarted | catches up the log and has the same table |
 | Split groups (startup broadcasts lost) | two leaders at first; merged under the highest node within ~5 s of the next `HELLO` |
 
 ## Demo scenarios (target)

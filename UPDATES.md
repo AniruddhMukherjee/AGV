@@ -5,6 +5,19 @@ For what the project is and how to run it, see [README.md](README.md).
 
 ---
 
+## 2026-12-10: Reservation table (`controller/state.py`)
+
+- New `controller/state.py`: every controller keeps the full table (zone → AGV). It changes only through entries of the ordered log, so all copies stay identical and a restarted node rebuilds it by catching up.
+- `RESERVE` is **all-or-nothing** for a list of zones (a whole path). This settles the **deadlock rule**: an AGV never holds some zones while waiting for others.
+- The leader replies `GRANT` / `DENY` after commit. Followers forward AGV requests to the leader.
+- **Retries:** a request with a `req_id` already in the log is not ordered again; the stored answer is re-sent.
+- **Crashed AGVs:** the leader issues a sequenced `RELEASE_ALL` for an AGV missing from membership for `AGV_RELEASE_GRACE` (5 s, new setting).
+- New `tests/fake_agv.py`: stand-in AGV that discovers controllers, reserves zones, sends heartbeats, retries via the next controller, and can `--crash`.
+- `controller/__main__.py` creates the state module; the status line shows the zones held.
+- Tested on Linux (3 controllers): reserve + release; two AGVs racing for Z3 (one granted, one denied, same everywhere); AGV crash frees its zone; leader killed while an AGV holds a zone (release succeeds via a follower); same `req_id` three times (ordered once, answered three times); restarted controller rebuilds the table. Windows / VM test pending.
+
+---
+
 ## 2026-12-10: Test on three Linux VMs, catch-up fix
 
 **Test setup:** three Kali Linux VMs in VirtualBox (Bridged Adapter) on home Wi-Fi: C1 `192.168.29.146` (`--test-multicast`), C2 `192.168.29.121`, C3 `192.168.29.193` (`--drop 0.3`).
@@ -87,7 +100,7 @@ Personal items on that page (type it yourself, debug drill, rebuild from memory,
 3. A new leader continues from its own log (bully picks the longest log).
 4. **Majority:** counted over the controllers in the cluster, not a fixed 3, so the system scales.
 5. Logical time: Lamport timestamps in messages, or explain why the sequencer replaces them.
-6. Deadlock rule (design rule 4 in the README): reserve the whole path at once, or reserve zones in a fixed order.
+6. ~~Deadlock rule~~ decided 2026-12-10: an AGV reserves its whole path at once (all-or-nothing).
 
 ---
 

@@ -12,6 +12,7 @@ from controller.election import Election
 from controller.heartbeat import Heartbeat
 from controller.multicast import Multicast
 from controller.node import Node
+from controller.state import State
 
 
 def main():
@@ -28,13 +29,14 @@ def main():
     heartbeat = Heartbeat(node)
     multicast = Multicast(node, drop_rate=args.drop)
     election = Election(node, heartbeat, discovery, last_seq=lambda: multicast.last_applied)
-    # Later: state (reservation table) gets created here the same way.
+    state = State(node, multicast)
 
     node.start()
     discovery.start()
     heartbeat.start()
     election.start()
     multicast.start()
+    state.start()
     if args.test_multicast:
         threading.Thread(target=_test_submitter, args=(node, multicast), daemon=True).start()
     log(f"[{node.node_id}] started, unicast port {node.port}, broadcasting to {broadcast_addresses()}")
@@ -44,7 +46,7 @@ def main():
             time.sleep(5)
             members = sorted(node.membership.peers())
             log(f"[{node.node_id}] members: {[node.node_id] + members}  leader: {node.membership.leader_id} "
-                  f"(term {node.membership.term})  log: #{multicast.last_applied}")
+                  f"(term {node.membership.term})  log: #{multicast.last_applied}  zones: {state.summary()}")
     except KeyboardInterrupt:
         node.stop()
         log(f"[{node.node_id}] stopped")
