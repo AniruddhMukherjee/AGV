@@ -14,7 +14,8 @@ For what the project is and how to run it, see [README.md](README.md).
 - **Crashed AGVs:** the leader issues a sequenced `RELEASE_ALL` for an AGV missing from membership for `AGV_RELEASE_GRACE` (5 s, new setting).
 - New `tests/fake_agv.py`: stand-in AGV that discovers controllers, reserves zones, sends heartbeats, retries via the next controller, and can `--crash`.
 - `controller/__main__.py` creates the state module; the status line shows the zones held.
-- Tested on Linux (3 controllers): reserve + release; two AGVs racing for Z3 (one granted, one denied, same everywhere); AGV crash frees its zone; leader killed while an AGV holds a zone (release succeeds via a follower); same `req_id` three times (ordered once, answered three times); restarted controller rebuilds the table. Windows / VM test pending.
+- Tested on Linux (3 controllers): reserve + release; two AGVs racing for Z3 (one granted, one denied, same everywhere); AGV crash frees its zone; leader killed while an AGV holds a zone (release succeeds via a follower); same `req_id` three times (ordered once, answered three times); restarted controller rebuilds the table.
+- **Tested on Windows** (3 controllers + 4 fake AGVs, 7 terminals): reserve/release, conflict (`A3` denied `Z3+Z4` because `A2` held `Z3`, and `Z4` not taken: all-or-nothing), crashed AGV's zone freed by `RELEASE_ALL`, **leader killed while `A1` held `Z1+Z2`**: the new leader kept the reservation and `A1`'s `RELEASE` reached it via a follower. All controllers had identical logs and tables. VM test pending.
 
 ---
 
