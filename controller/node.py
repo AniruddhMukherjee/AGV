@@ -20,6 +20,7 @@ Handlers are called as handler(msg, addr).
 
 import threading
 
+from common.log import log
 from common import messages, net
 
 
@@ -49,7 +50,7 @@ class Node:
             try:
                 handler(msg, addr)
             except Exception as e:                    # one bad message must not kill the node
-                print(f"[{self.node_id}] error handling {msg['type']}: {e}")
+                log(f"[{self.node_id}] error handling {msg['type']}: {e}")
 
     def _listen(self, sock) -> None:
         while self.running.is_set():

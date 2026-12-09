@@ -132,14 +132,14 @@ Checked against our project proposal (Group03.pdf) and the practical slides (01�
 | Failure detection | heartbeats, unreachable after missed beats | 04 | done, tested (crash, restart) | `controller/heartbeat.py` |
 | Leader election | bully (proposal text still mentions Raft: update it) | 07 (not taught yet) | done, tested on Windows | `controller/election.py` |
 | Leader failover keeps reservations | yes | – | half: new leader elected, reservations need multicast | `election.py` + `multicast.py` |
-| Reliable ordered multicast | sequencer, hold-back queue, `NACK`, dedup | 08 (not taught yet) | done (sequencer, hold-back, `SYNC`/`NACK` repair, `ACK` + majority commit); tested on Linux, Windows test pending | `controller/multicast.py` |
+| Reliable ordered multicast | sequencer, hold-back queue, `NACK`, dedup | 08 (not taught yet) | done (sequencer, hold-back, `SYNC`/`NACK` repair, `ACK` + majority commit); tested on Windows and three Linux VMs | `controller/multicast.py` |
 | Replicated reservation table | same commands, same order on every controller | – | to do | `controller/state.py` |
 | Release a dead AGV's zones | after heartbeat timeout | – | to do (hook `on_peer_dead` exists) | `controller/state.py` |
 | Catch-up for rejoining nodes | send last sequence number, replay missing entries | – | done for the log (`SYNC` + `NACK`); table rebuilt by replaying it once `state.py` exists | `controller/multicast.py` |
 | Retries and duplicate requests | client-side request IDs | – | to do (`msg_id` exists, unused) | `agv/`, `multicast.py` |
 | Durable local store | log on disk | – | optional (catch-up from peers covers recovery) | – |
 | Logical time | not in proposal | 05 | not used; sequence numbers do the ordering | – |
-| Demo on 2 physical machines | – | 01 | tested on home Wi-Fi (eduroam blocks broadcast) | – |
+| Demo on 2 physical machines | – | 01 | tested on home Wi-Fi: two Windows laptops, and three Linux VMs (eduroam blocks broadcast) | – |
 
 ### Known gaps to fix (from the slides)
 - No socket timeouts yet (slides 03).
@@ -151,6 +151,7 @@ AGV/
 ├── common/
 │   ├── messages.py      message types, make / encode / decode (JSON over UDP)
 │   ├── net.py           UDP socket helpers (broadcast, send, receive)
+│   ├── log.py           thread-safe log() so lines from different threads don't merge
 │   └── settings.py      ports, broadcast address, HELLO / heartbeat / election timing
 ├── controller/
 │   ├── __main__.py      entry point: python -m controller --id N
@@ -189,7 +190,7 @@ AGV/
 ### Ordered multicast
 1. Any controller can submit a command; followers forward it to the leader (`SUBMIT`).
 2. The leader gives it the next sequence number, applies it, and sends `SEQ` to all followers.
-3. Followers apply strictly in order. Early entries wait in a hold-back queue; a gap triggers `NACK` and the leader resends.
+3. Followers apply strictly in order. Early entries wait in a hold-back queue; a gap triggers `NACK` and the leader resends. A `NACK` for the same range is not repeated within 1 s (`NACK_RETRY`), so catching up doesn't flood the leader.
 4. Every second the leader sends `SYNC` with the end of its log, so a follower that missed the *last* entry, or restarted with an empty log, notices and catches up with `NACK`.
 5. Followers send cumulative `ACK`s. An entry is committed once a majority has it. Majority = more than half of max(3, most controllers seen this run); it never shrinks when nodes crash, so two isolated halves can't both commit.
 6. Duplicates: entries already applied are ignored; a request ID submitted twice gets one sequence number.
@@ -246,6 +247,11 @@ Testing flags:
 - `--test-multicast`: this node submits a numbered TEST command every 3 s (use on one node).
 - `--drop 0.3`: when this node is leader, it drops 30 % of `SEQ` messages on purpose, to show `NACK` repair. Always use `python -m controller`; running `controller/__main__.py` directly breaks the `common` imports.
 
+### Linux notes
+- Use `python3 -m controller --id N`. Add `2>&1 | tee cN.log` to keep a log file.
+- VirtualBox: use a **Bridged Adapter** (or a NAT Network), one adapter per VM, and give cloned VMs new MAC addresses. Plain "NAT" gives every VM the same address and broadcasts don't reach the others.
+- Kali's netcat listens with `nc -u -l -p 50000` (needs `-p`).
+
 ### Windows notes
 - Allow Python through Windows Defender Firewall the first time, or broadcasts are blocked.
 - Check the startup line `broadcasting to [...]`: the first address should be your network's (e.g. `192.168.29.255`). If your network isn't /24, change `SUBNET_PREFIX` in `common/settings.py`, or set `BROADCAST_ADDR` to the right address.
@@ -272,6 +278,8 @@ Testing flags:
 | Multicast with `--drop 0.4` on the leader | followers notice the gap, send `NACK`, receive the entry; order unchanged |
 | Kill the leader during multicast | new leader continues numbering from its log (#7 after #6) |
 | Restart a controller | it catches up #1..#N via `SYNC` + `NACK` before winning back leadership |
+| Three Linux VMs (VirtualBox, bridged) | discovery, multicast with drops, failover, restart catch-up, real network split all work |
+| Network split (`ip link set eth0 down`) | majority side elects a new leader and continues; isolated old leader commits nothing; after reconnecting it follows the new leader (higher term) and catches up |
 | Split groups (startup broadcasts lost) | two leaders at first; merged under the highest node within ~5 s of the next `HELLO` |
 
 ## Demo scenarios (target)

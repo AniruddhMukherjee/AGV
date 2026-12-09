@@ -5,6 +5,31 @@ For what the project is and how to run it, see [README.md](README.md).
 
 ---
 
+## 2026-12-10: Test on three Linux VMs, catch-up fix
+
+**Test setup:** three Kali Linux VMs in VirtualBox (Bridged Adapter) on home Wi-Fi: C1 `192.168.29.146` (`--test-multicast`), C2 `192.168.29.121`, C3 `192.168.29.193` (`--drop 0.3`).
+
+| Test | Result |
+|---|---|
+| C1 alone | ordered #1..#8 but committed nothing (no majority) |
+| C2 joins | caught up #1..#8, C1 committed them, C2 took over (rank (8, 2)) |
+| C3 joins with 30 % drops | caught up, became leader; every dropped `SEQ` repaired by `NACK`, also when dropped to both followers |
+| Kill the leader (C3) | C2 continued at #42; two test commands lost in the ~3 s without a leader (expected) |
+| Restart C3 | caught up #1..#51 and took leadership back |
+| Network split (`ip link set eth0 down` on VM 3) | C1 + C2 elected C2 (term 6) and continued; isolated C3 stayed "leader" alone but committed nothing |
+| Network back | C1 ignored C3's stale `COORDINATOR` (term 5 < 6); C3 followed C2 and caught up |
+| Stop C3 and C2 | C1 alone became leader, kept ordering, committed nothing |
+
+Every sequence number mapped to the same command on all three VMs (e.g. #42 = n44, #69 = n72, #90 = n93).
+
+**Fixes after this test**
+- **Catch-up sent far too many messages.** While catching up, new entries sat in the hold-back queue, so after each applied entry the follower sent the same `NACK` again and the leader resent the whole range: catching up 50 entries cost 1,275 resends. Followers now don't repeat a `NACK` for the same range within `NACK_RETRY` (1 s). Retested: catching up 13 entries took 2 `NACK`s and 13 resends.
+- **Commit log:** a new leader re-confirming many entries now prints one line, `committed #1..#51 (51 entries, ...)`.
+- **Merged log lines:** threads printing at the same time could merge two lines. New `common/log.py` with a thread-safe `log()`, used everywhere in `controller/`.
+- Files: `common/log.py` (new), `common/settings.py`, `controller/multicast.py`, and the `print` → `log` change in all controller files.
+
+---
+
 ## 2026-12-04: Reliable ordered multicast
 
 - New `controller/multicast.py`: the leader is the sequencer. Followers forward commands (`SUBMIT`); the leader numbers them and sends `SEQ`; followers apply strictly in order with a hold-back queue.
@@ -13,7 +38,7 @@ For what the project is and how to run it, see [README.md](README.md).
 - Decisions taken (see the open decisions below): full log kept in memory; a new leader continues from its own log; majority = more than half of max(3, most controllers seen this run).
 - Election rank now uses the real last sequence number.
 - Testing flags: `--test-multicast`, `--drop 0.3`.
-- Tested on Linux: same order on all nodes, `NACK` repair with 40 % drops, leader failover mid-stream, restarted node catches up. Tested on Windows.
+- Tested on Linux, on Windows (3 terminals) and on three Linux VMs (see 2026-12-10).
 - New message types `SUBMIT` and `SYNC` (`common/messages.py`); new settings `SYNC_INTERVAL`, `MIN_CONTROLLERS` meaning updated.
 - Known: commands submitted while there is no leader (a few seconds during failover) are dropped; AGVs will retry with the same request ID.
 

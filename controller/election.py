@@ -34,6 +34,7 @@ Every leader has a term. A COORDINATOR with an older term is ignored (a stale le
 
 import threading
 
+from common.log import log
 from common import messages
 from common.settings import ANSWER_TIMEOUT, COORDINATOR_TIMEOUT, STARTUP_WAIT
 
@@ -99,7 +100,7 @@ class Election:
             while self.node.running.is_set():
                 self._got_answer.clear()
                 self._got_coordinator.clear()
-                print(f"[{self.node.node_id}] starting election, my rank {self.my_rank()}")
+                log(f"[{self.node.node_id}] starting election, my rank {self.my_rank()}")
 
                 msg = self.node.make(messages.ELECTION, rank=list(self.my_rank()))
                 for peer in self._controllers().values():
@@ -110,7 +111,7 @@ class Election:
                     return
                 if self._got_coordinator.wait(COORDINATOR_TIMEOUT):
                     return                   # the higher node announced itself
-                print(f"[{self.node.node_id}] no COORDINATOR after ANSWER, retrying")
+                log(f"[{self.node.node_id}] no COORDINATOR after ANSWER, retrying")
         finally:
             with self._lock:
                 self._running = False
@@ -119,7 +120,7 @@ class Election:
         m = self.node.membership
         m.term += 1
         m.leader_id = self.node.node_id
-        print(f"[{self.node.node_id}] I am the leader (term {m.term})")
+        log(f"[{self.node.node_id}] I am the leader (term {m.term})")
         msg = self.node.make(messages.COORDINATOR, leader=self.node.node_id,
                              rank=list(self.my_rank()), term=m.term)
         for peer in self._controllers().values():
@@ -147,7 +148,7 @@ class Election:
     def handle_coordinator(self, msg: dict, addr) -> None:
         m = self.node.membership
         if msg["term"] < m.term:
-            print(f"[{self.node.node_id}] ignored stale COORDINATOR from {msg['sender']} "
+            log(f"[{self.node.node_id}] ignored stale COORDINATOR from {msg['sender']} "
                   f"(term {msg['term']} < {m.term})")
             return
         if self.rank_of(msg) < self.my_rank():
@@ -160,7 +161,7 @@ class Election:
         m.leader_id = msg["leader"]
         self._got_coordinator.set()
         if changed:
-            print(f"[{self.node.node_id}] new leader: {msg['leader']} (term {m.term})")
+            log(f"[{self.node.node_id}] new leader: {msg['leader']} (term {m.term})")
 
     def handle_new_peer(self, node_id: str, role: str) -> None:
         # Tell every newly found controller who leads here. If two groups were split, each
@@ -174,5 +175,5 @@ class Election:
     def handle_peer_dead(self, node_id: str, role: str) -> None:
         # membership.remove() already cleared leader_id if the dead node was leader
         if role == "controller" and self.node.membership.leader_id is None:
-            print(f"[{self.node.node_id}] leader {node_id} is gone")
+            log(f"[{self.node.node_id}] leader {node_id} is gone")
             self.start_election()

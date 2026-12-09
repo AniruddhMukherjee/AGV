@@ -5,6 +5,7 @@ import threading
 import time
 import uuid
 
+from common.log import log
 from common.net import broadcast_addresses
 from controller.discovery import Discovery
 from controller.election import Election
@@ -36,17 +37,17 @@ def main():
     multicast.start()
     if args.test_multicast:
         threading.Thread(target=_test_submitter, args=(node, multicast), daemon=True).start()
-    print(f"[{node.node_id}] started, unicast port {node.port}, broadcasting to {broadcast_addresses()}")
+    log(f"[{node.node_id}] started, unicast port {node.port}, broadcasting to {broadcast_addresses()}")
 
     try:
         while True:
             time.sleep(5)
             members = sorted(node.membership.peers())
-            print(f"[{node.node_id}] members: {[node.node_id] + members}  leader: {node.membership.leader_id} "
+            log(f"[{node.node_id}] members: {[node.node_id] + members}  leader: {node.membership.leader_id} "
                   f"(term {node.membership.term})  log: #{multicast.last_applied}")
     except KeyboardInterrupt:
         node.stop()
-        print(f"[{node.node_id}] stopped")
+        log(f"[{node.node_id}] stopped")
 
 
 def _test_submitter(node, multicast):
@@ -57,7 +58,7 @@ def _test_submitter(node, multicast):
         n += 1
         cmd = {"op": "TEST", "n": n, "from": node.node_id}
         if not multicast.submit(cmd, req_id=uuid.uuid4().hex):
-            print(f"[{node.node_id}] no leader yet, test command {n} not sent")
+            log(f"[{node.node_id}] no leader yet, test command {n} not sent")
 
 
 if __name__ == "__main__":

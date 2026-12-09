@@ -23,6 +23,7 @@ Election will use this to notice a dead leader; state will use it to release a d
 import threading
 import time
 
+from common.log import log
 from common import messages
 from common.net import local_ip
 from common.settings import HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT
@@ -53,18 +54,18 @@ class Heartbeat:
         for node_id, peer in self.node.membership.peers().items():
             if now - peer["last_seen"] > HEARTBEAT_TIMEOUT:
                 self.node.membership.remove(node_id)
-                print(f"[{self.node.node_id}] {node_id} ({peer['role']}) missed heartbeats, removed")
+                log(f"[{self.node.node_id}] {node_id} ({peer['role']}) missed heartbeats, removed")
                 for callback in self._dead_callbacks:
                     try:
                         callback(node_id, peer["role"])
                     except Exception as e:
-                        print(f"[{self.node.node_id}] error in peer-dead callback: {e}")
+                        log(f"[{self.node.node_id}] error in peer-dead callback: {e}")
 
     def handle_heartbeat(self, msg: dict, addr) -> None:
         sender = msg["sender"]
         # A heartbeat from someone we don't know (e.g. we removed them during a network hiccup,
         # or missed their HELLO): add them back instead of ignoring them.
         if self.node.membership.add_or_update(sender, (msg.get("ip") or addr[0], msg["port"]), msg["role"]):
-            print(f"[{self.node.node_id}] {sender} ({msg['role']}) is back (heard its heartbeat)")
+            log(f"[{self.node.node_id}] {sender} ({msg['role']}) is back (heard its heartbeat)")
         else:
             self.node.membership.touch(sender)

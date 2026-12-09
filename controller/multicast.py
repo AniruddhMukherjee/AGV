@@ -43,8 +43,9 @@ import random
 import threading
 import time
 
+from common.log import log
 from common import messages
-from common.settings import MIN_CONTROLLERS, SYNC_INTERVAL
+from common.settings import MIN_CONTROLLERS, NACK_RETRY, SYNC_INTERVAL
 
 
 class Multicast:
@@ -62,6 +63,7 @@ class Multicast:
         self._acked = {}               # follower id -> highest seq it applied (leader only)
         self.commit_index = 0          # highest committed seq (leader only)
         self._peak_controllers = 1     # most controllers seen at once, including me
+        self._last_nack = (0, 0.0)     # (highest seq asked for, when) - avoids repeating NACKs
 
         self._deliver_callbacks = []
         self._commit_callbacks = []
@@ -109,16 +111,16 @@ class Multicast:
         self.last_applied = entry["seq"]
         if entry.get("req_id"):
             self._req_to_seq[entry["req_id"]] = entry["seq"]
-        print(f"[{self.node.node_id}] deliver #{entry['seq']} (term {entry['term']}): {entry['cmd']}")
+        log(f"[{self.node.node_id}] deliver #{entry['seq']} (term {entry['term']}): {entry['cmd']}")
         for callback in self._deliver_callbacks:
             try:
                 callback(entry)
             except Exception as e:
-                print(f"[{self.node.node_id}] error in deliver callback: {e}")
+                log(f"[{self.node.node_id}] error in deliver callback: {e}")
 
     def _send_seq(self, entry: dict, addr) -> None:
         if self.drop_rate and random.random() < self.drop_rate:
-            print(f"[{self.node.node_id}] (test) dropped SEQ #{entry['seq']}")
+            log(f"[{self.node.node_id}] (test) dropped SEQ #{entry['seq']}")
             return
         self.node.send(self.node.make(messages.SEQ, entry=entry, term=self.node.membership.term), addr)
 
@@ -126,7 +128,7 @@ class Multicast:
     def _sequence(self, cmd: dict, req_id: str) -> None:
         with self._lock:
             if req_id in self._req_to_seq:
-                print(f"[{self.node.node_id}] duplicate request {req_id[:8]}, already #{self._req_to_seq[req_id]}")
+                log(f"[{self.node.node_id}] duplicate request {req_id[:8]}, already #{self._req_to_seq[req_id]}")
                 return
             entry = {"seq": self.last_applied + 1, "term": self.node.membership.term,
                      "cmd": cmd, "req_id": req_id}
@@ -159,13 +161,18 @@ class Multicast:
                     break
                 self.commit_index = seq
                 newly.append(self.log[seq])
+        if len(newly) == 1:
+            log(f"[{self.node.node_id}] committed #{newly[0]['seq']} (majority {self.majority()})")
+        elif newly:
+            # e.g. a new leader re-confirming the entries it received as a follower
+            log(f"[{self.node.node_id}] committed #{newly[0]['seq']}..#{newly[-1]['seq']} "
+                f"({len(newly)} entries, majority {self.majority()})")
         for entry in newly:
-            print(f"[{self.node.node_id}] committed #{entry['seq']} (majority {self.majority()})")
             for callback in self._commit_callbacks:
                 try:
                     callback(entry)
                 except Exception as e:
-                    print(f"[{self.node.node_id}] error in commit callback: {e}")
+                    log(f"[{self.node.node_id}] error in commit callback: {e}")
 
     def handle_nack(self, msg: dict, addr) -> None:
         if not self._is_leader():
@@ -173,7 +180,7 @@ class Multicast:
         with self._lock:
             missing = [self.log[s] for s in range(msg["from_seq"], msg["to_seq"] + 1) if s in self.log]
         if missing:
-            print(f"[{self.node.node_id}] {msg['sender']} missing #{msg['from_seq']}..#{msg['to_seq']}, resending {len(missing)}")
+            log(f"[{self.node.node_id}] {msg['sender']} missing #{msg['from_seq']}..#{msg['to_seq']}, resending {len(missing)}")
         for entry in missing:
             # resends are never dropped on purpose
             self.node.send(self.node.make(messages.SEQ, entry=entry, term=self.node.membership.term), addr)
@@ -191,7 +198,7 @@ class Multicast:
                     # Entries it got as a follower are re-confirmed (committed) once a majority
                     # ACKs them, so commit callbacks must be safe to run twice for the same entry.
                     self._acked = {}
-                print(f"[{self.node.node_id}] leading multicast, log ends at #{self.last_applied}")
+                log(f"[{self.node.node_id}] leading multicast, log ends at #{self.last_applied}")
             was_leader = leader
             if leader:
                 msg = self.node.make(messages.SYNC, last_seq=self.last_applied, term=self.node.membership.term)
@@ -239,7 +246,16 @@ class Multicast:
         self.node.send(self.node.make(messages.ACK, upto=upto), addr)
 
     def _nack(self, from_seq: int, to_seq: int) -> None:
+        # While catching up, every applied entry would reveal the same remaining gap again
+        # (new entries keep arriving in the hold-back queue). Ask for a range only once;
+        # ask again only if it grew, or if nothing has filled it after NACK_RETRY seconds
+        # (the resend itself may have been lost).
+        now = time.time()
+        last_to, last_time = self._last_nack
+        if to_seq <= last_to and now - last_time < NACK_RETRY:
+            return
+        self._last_nack = (to_seq, now)
         leader = self.node.membership.leader_id
         if leader:
-            print(f"[{self.node.node_id}] missing #{from_seq}..#{to_seq}, sending NACK")
+            log(f"[{self.node.node_id}] missing #{from_seq}..#{to_seq}, sending NACK")
             self.node.send_to(leader, self.node.make(messages.NACK, from_seq=from_seq, to_seq=to_seq))

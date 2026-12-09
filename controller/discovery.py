@@ -26,6 +26,7 @@ election then merges them under one leader (see on_new_peer in election.py).
 import threading
 import time
 
+from common.log import log
 from common import messages
 from common.net import local_ip
 from common.settings import HELLO_INTERVAL, HELLO_STARTUP_GAP, HELLO_STARTUP_REPEATS
@@ -47,7 +48,7 @@ class Discovery:
             try:
                 callback(node_id, role)
             except Exception as e:
-                print(f"[{self.node.node_id}] error in new-peer callback: {e}")
+                log(f"[{self.node.node_id}] error in new-peer callback: {e}")
 
     def start(self) -> None:
         threading.Thread(target=self._announce, daemon=True).start()
@@ -77,10 +78,10 @@ class Discovery:
 
         self.node.membership.add_or_update(sender, peer_addr, msg["role"])
         if known is None:
-            print(f"[{self.node.node_id}] discovered {sender} ({msg['role']}) at {peer_addr}")
+            log(f"[{self.node.node_id}] discovered {sender} ({msg['role']}) at {peer_addr}")
             self._notify_new(sender, msg["role"])
         else:
-            print(f"[{self.node.node_id}] {sender} restarted, now at {peer_addr}")
+            log(f"[{self.node.node_id}] {sender} restarted, now at {peer_addr}")
 
         if self.node.role != "controller":
             return                                    # only controllers answer
@@ -97,14 +98,14 @@ class Discovery:
         me = msg["me"]
         m = self.node.membership
         if m.add_or_update(me["id"], (me.get("ip") or addr[0], me["port"]), me["role"]):
-            print(f"[{self.node.node_id}] discovered {me['id']} ({me['role']}) via PEER_LIST")
+            log(f"[{self.node.node_id}] discovered {me['id']} ({me['role']}) via PEER_LIST")
             self._notify_new(me["id"], me["role"])
         for p in msg["peers"]:
             # Second-hand entries are only added, never refreshed: the sender may still list
             # a node that already crashed, and refreshing would keep it alive here.
             if m.get(p["id"]) is None and p["id"] != self.node.node_id:
                 m.add_or_update(p["id"], p["addr"], p["role"])
-                print(f"[{self.node.node_id}] learned about {p['id']} ({p['role']}) from {me['id']}")
+                log(f"[{self.node.node_id}] learned about {p['id']} ({p['role']}) from {me['id']}")
                 self._notify_new(p["id"], p["role"])
         if msg.get("term", 0) > m.term:
             m.term = msg["term"]          # so a restarted node never starts with an old term
