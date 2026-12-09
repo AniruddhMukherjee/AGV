@@ -18,4 +18,5 @@ COORDINATOR_TIMEOUT = 3.0       # after an ANSWER, wait this long for COORDINATO
 
 MIN_CONTROLLERS = 3             # majority is never computed over fewer than this
 SYNC_INTERVAL = 1.0             # leader announces the end of its log this often
+NACK_RETRY = 1.0                # don't repeat a NACK for the same range sooner than this
 BUFFER_SIZE = 65535
