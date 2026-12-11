@@ -5,6 +5,21 @@ For what the project is and how to run it, see [README.md](README.md).
 
 ---
 
+## 2026-12-10: At most one leader, duplicate-ID check
+
+Prompted by the leader election slides (06, slide 47: "ensuring one active leader under the uncertainty of failure versus network issues") and the professor's comment on our proposal ("there shouldn't be multiple leaders at the same time").
+
+- **Majority rule** (`election.py`): a node only becomes leader if it can reach a majority of controllers (itself included). A leader that loses the majority steps down; a node without a leader starts an election as soon as a majority is reachable again. Majority comes from `multicast.majority()`, which now also counts the controllers currently visible.
+- **Old leaders step down** (`multicast.py`, `election.py`): a leader that gets `SEQ` / `SYNC` from a newer term follows the new leader. A leader that receives a stale `COORDINATOR` answers with its own, so the old leader learns who leads now. Before this fix, a leader that had been frozen kept believing it was leader alongside the new one.
+- **Second guard** (`multicast.py`): a leader without a reachable majority refuses to number new commands.
+- **Duplicate IDs** (`discovery.py`, new message `ID_TAKEN`): a node that hears a `HELLO` with its own ID from another IP:port replies with its uptime; the younger process exits. Covers slide 06 on unique IDs without switching to UUIDs.
+- **Behaviour change:** a single controller no longer becomes leader on its own; it waits for a second one (majority 2 of 3).
+- Tested on Linux (3 controllers on one machine): lone C1 waits; C2 then C3 take over as they join; A1 reserves and releases; leader cut off steps down; leader frozen while A1 held Z1+Z2 → C2 elected (term 2), A2 correctly denied Z2; C3 resumed, followed C2 and caught up, tables identical; duplicate `--id 1` exited in ~1 s; multicast with `--drop 0.4` still gives identical logs. **Windows / VM test pending.**
+- **Known gap found:** entries a cut-off leader numbers before its heartbeat timeout stay in its own log (never committed). To fix: drop uncommitted entries on rejoin.
+- **Decided:** the log stays in memory (no durable store); a restarted node replays it from its peers.
+
+---
+
 ## 2026-12-10: Reservation table (`controller/state.py`)
 
 - New `controller/state.py`: every controller keeps the full table (zone → AGV). It changes only through entries of the ordered log, so all copies stay identical and a restarted node rebuilds it by catching up.

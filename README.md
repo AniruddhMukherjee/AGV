@@ -92,7 +92,7 @@ Diagram: `docs/architecture.png`
 | Requirement | What it does in this system | Where |
 |---|---|---|
 | Dynamic discovery *(done)* | New controllers and AGVs broadcast `HELLO` over UDP. Existing controllers reply with `PEER_LIST` (members + current leader). | `controller/discovery.py` |
-| Leader election *(done)* | Bully election, run when the leader's heartbeats stop. Nodes are compared by *(last applied sequence number, node ID)*, so the node with the most up-to-date log wins. | `controller/election.py`, `controller/heartbeat.py` |
+| Leader election *(done)* | Bully election, run when the leader's heartbeats stop. Nodes are compared by *(last applied sequence number, node ID)*, so the node with the most up-to-date log wins. A node becomes leader only if it can reach a majority of controllers, so a split network never has two working leaders. | `controller/election.py`, `controller/heartbeat.py` |
 | Reliable ordered multicast *(done)* | The leader gives each request a global sequence number and multicasts it. Followers apply entries strictly in order, buffer out-of-order ones, and send `NACK` for gaps. Duplicates are dropped by request ID. | `controller/multicast.py` |
 | Fault tolerance *(heartbeat done)* | Heartbeat failure detection, leader failover, release of locks held by crashed AGVs, and log catch-up for restarted nodes. | `controller/state.py`, `controller/heartbeat.py` |
 
@@ -102,12 +102,14 @@ Diagram: `docs/architecture.png`
 3. **Every leader has a term number.** Messages from an older term are ignored, so a restarted old leader can't hand out sequence numbers.
 4. **No circular waiting.** An AGV reserves its whole path at once (all-or-nothing `RESERVE` of several zones). It never holds some zones while waiting for others, so a deadlock cannot form.
 5. **At least 3 controllers** so a majority still exists after one failure.
+6. **At most one leader.** A node becomes leader only if it can reach a majority of controllers; a leader that loses the majority steps down; a leader that hears from a newer term steps down. After a network split only the bigger side has a leader.
 
 ## Message types
 | Message | From → To | Purpose |
 |---|---|---|
 | `HELLO` | any new node → broadcast | announce itself |
 | `PEER_LIST` | controller → new node | current members and leader |
+| `ID_TAKEN` | node → process using the same ID | duplicate `--id`; carries uptime, the younger process exits |
 | `HEARTBEAT` | every node → every known peer | liveness (1 s interval, 3 s timeout) |
 | `ELECTION` / `ANSWER` / `COORDINATOR` | controller ↔ controller | bully election |
 | `RESERVE` / `RELEASE` | AGV → controller (followers forward to the leader) | request or free a list of zones (`zones`, `req_id`) |
@@ -130,20 +132,21 @@ Checked against our project proposal (Group03.pdf) and the practical slides (01�
 | Dynamic discovery, controllers | `HELLO` broadcast, `PEER_LIST` reply | 04 | done, tested (4 nodes, late join, restart, split groups merge); periodic `HELLO`, subnet broadcast | `controller/discovery.py` |
 | Dynamic discovery, AGVs | AGVs broadcast `HELLO` too | 04 | to do | `agv/` |
 | Failure detection | heartbeats, unreachable after missed beats | 04 | done, tested (crash, restart) | `controller/heartbeat.py` |
-| Leader election | bully (proposal text still mentions Raft: update it) | 07 (not taught yet) | done, tested on Windows | `controller/election.py` |
-| Leader failover keeps reservations | yes | – | half: new leader elected, reservations need multicast | `election.py` + `multicast.py` |
+| Leader election | bully (proposal text still mentions Raft: update it) | 06 (teaches ring algorithms LCR / HS; bully agreed with the professor: our controllers form a complete graph, not a ring) | done; majority rule (at most one leader), duplicate-ID check; tested on Windows, Linux VMs | `controller/election.py` |
+| Leader failover keeps reservations | yes | 06 ("plan for leader failures") | done: every follower has the full log; the new leader re-confirms it | `election.py` + `multicast.py` |
 | Reliable ordered multicast | sequencer, hold-back queue, `NACK`, dedup | 08 (not taught yet) | done (sequencer, hold-back, `SYNC`/`NACK` repair, `ACK` + majority commit); tested on Windows and three Linux VMs | `controller/multicast.py` |
 | Replicated reservation table | same commands, same order on every controller | – | done; all-or-nothing reservation of a path; rebuilt from the log after a restart | `controller/state.py` |
 | Release a dead AGV's zones | after heartbeat timeout | – | done; leader issues a sequenced `RELEASE_ALL` after `AGV_RELEASE_GRACE` (5 s) | `controller/state.py` |
-| Catch-up for rejoining nodes | send last sequence number, replay missing entries | – | done for the log (`SYNC` + `NACK`); table rebuilt by replaying it once `state.py` exists | `controller/multicast.py` |
+| Catch-up for rejoining nodes | send last sequence number, replay missing entries | – | done: log via `SYNC` + `NACK`, table rebuilt by replaying it | `controller/multicast.py` |
 | Retries and duplicate requests | client-side request IDs | – | done on the controller side: a retried `req_id` is ordered once and the stored answer is re-sent; fake AGV retries via the next controller | `controller/state.py`, `tests/fake_agv.py` |
-| Durable local store | log on disk | – | optional (catch-up from peers covers recovery) | – |
+| Durable local store | log on disk | 06 ("durability of leader state" is a design choice) | decided: log kept in memory; a restarted node replays it from its peers. Lost only if every controller crashes at once | – |
 | Logical time | not in proposal | 05 | not used; sequence numbers do the ordering | – |
 | Demo on 2 physical machines | – | 01 | tested on home Wi-Fi: two Windows laptops, and three Linux VMs (eduroam blocks broadcast) | – |
 
 ### Known gaps to fix (from the slides)
 - No socket timeouts yet (slides 03).
 - Proposal says "cells" and Raft-style voting; the code uses "zones" and bully. Align the report with the code.
+- A leader that is cut off keeps ordering requests until its heartbeat timeout (~3 s). Those entries never commit (no `GRANT` is sent), but they stay in its own log, so after it rejoins its log can differ from the majority's at those numbers. Fix: on rejoin, drop uncommitted entries the new leader doesn't have.
 
 ## Layout
 ```
@@ -187,7 +190,9 @@ AGV/
 - Rank = (last applied sequence number, node number); higher wins. Until multicast exists the sequence number is 0, so the highest node number wins.
 - Triggers: 2 s after startup, when heartbeat reports the leader dead, when a lower node sends `ELECTION`, or when a lower node claims to be leader.
 - The node sends `ELECTION` to all controllers. Higher-ranked nodes reply `ANSWER` and run their own election. No `ANSWER` within 1 s: it becomes leader and sends `COORDINATOR`. `ANSWER` but no `COORDINATOR` within 3 s: it retries.
-- Every new leader increments the term. A `COORDINATOR` with an older term is ignored. `PEER_LIST` carries the term, so a restarted node never starts from an old one.
+- Every new leader increments the term. A `COORDINATOR` with an older term is ignored, and the current leader answers it with its own `COORDINATOR` so the old leader learns. `PEER_LIST` carries the term, so a restarted node never starts from an old one.
+- **Majority rule:** a node only becomes leader if it can reach a majority of controllers (itself included; majority = more than half of the most controllers seen, at least 3). Every second the node checks: a leader without a majority steps down; a node without a leader starts an election once a majority is reachable again. A leader that receives `SEQ`, `SYNC` or `COORDINATOR` from a newer term also steps down. So a lone first controller waits for a second one, and after a split only the bigger side has a leader.
+- **Duplicate IDs:** IDs are given by hand (`--id`). A node that hears a `HELLO` with its own ID from another IP:port sends `ID_TAKEN` with its uptime; the younger process exits.
 
 ### Ordered multicast
 1. Any controller can submit a command; followers forward it to the leader (`SUBMIT`).
@@ -280,7 +285,7 @@ Testing flags:
 ## Tests done so far
 | Test | Result |
 |---|---|
-| One controller alone | starts, lists only itself |
+| One controller alone | starts, lists only itself; no leader (needs a majority, i.e. 2 of 3) |
 | Three controllers | all list all three, no IPs configured |
 | Fourth controller joins late | everyone lists it, it lists everyone |
 | Kill one controller | the others remove only that node within ~3 s |
@@ -303,7 +308,10 @@ Testing flags:
 | Leader killed while an AGV holds Z6 | new leader has the same table; the AGV's `RELEASE` to the dead leader times out, the retry via a follower is forwarded and succeeds |
 | Same `req_id` sent three times | ordered once (#1), answered three times with `GRANT #1` |
 | Controller restarted | catches up the log and has the same table |
-| Split groups (startup broadcasts lost) | two leaders at first; merged under the highest node within ~5 s of the next `HELLO` |
+| Split groups (startup broadcasts lost) | merged under one leader within ~5 s of the next `HELLO` (since the majority rule, only the bigger group has a leader in the meantime) |
+| Leader cut off from both followers (followers frozen) | leader steps down: `lost the majority (1 of 2 needed)` |
+| Leader frozen, then resumed | the other two elect a new leader (term 2) and serve AGVs; the old leader wakes up, is told about term 2, follows and catches up. One leader throughout, identical tables |
+| Second process started with an existing `--id` | the younger one exits within ~1 s (`ID_TAKEN`) |
 
 ## Demo scenarios (target)
 1. Start 3 controllers and 2 AGVs; they find each other with no IPs configured.

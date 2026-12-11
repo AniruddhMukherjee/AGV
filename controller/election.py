@@ -30,13 +30,23 @@ Steps for the node running the election:
      ANSWER received                  -> wait COORDINATOR_TIMEOUT for the winner; if none comes, start again.
 
 Every leader has a term. A COORDINATOR with an older term is ignored (a stale leader).
+
+Majority rule (at most one leader, even when the network splits):
+  - A node only declares itself leader if it can reach a majority of controllers
+    (itself included). Majority comes from multicast: more than half of the most
+    controllers ever seen, so it never shrinks when nodes disappear.
+  - A leader that can no longer reach a majority steps down.
+  - A node without a leader keeps checking; as soon as a majority is reachable again
+    it starts an election.
+  So after a split only the bigger side has a leader; the smaller side waits.
 """
 
 import threading
+import time
 
 from common.log import log
 from common import messages
-from common.settings import ANSWER_TIMEOUT, COORDINATOR_TIMEOUT, STARTUP_WAIT
+from common.settings import ANSWER_TIMEOUT, COORDINATOR_TIMEOUT, HEARTBEAT_INTERVAL, STARTUP_WAIT
 
 
 def node_number(node_id: str) -> int:
@@ -44,11 +54,13 @@ def node_number(node_id: str) -> int:
 
 
 class Election:
-    def __init__(self, node, heartbeat, discovery, last_seq=lambda: 0):
-        """last_seq: function returning this node's last applied sequence number
-        (multicast will provide it later)."""
+    def __init__(self, node, heartbeat, discovery, last_seq=lambda: 0, majority=lambda: 1):
+        """last_seq: function returning this node's last applied sequence number.
+        majority: function returning how many controllers (including this one) form a majority."""
         self.node = node
         self.last_seq = last_seq
+        self.majority = majority
+        self._waiting_logged = False         # "no majority" is logged once, not every second
         self._lock = threading.Lock()
         self._running = False
         self._has_run = False                # set by the first election, whatever triggered it
@@ -75,11 +87,32 @@ class Election:
     def is_leader(self) -> bool:
         return self.node.membership.leader_id == self.node.node_id
 
+    def reachable(self) -> int:
+        """Controllers we can currently reach, including ourselves."""
+        return len(self._controllers()) + 1
+
+    def has_majority(self) -> bool:
+        return self.reachable() >= self.majority()
+
     # --- starting --------------------------------------------------------
     def start(self) -> None:
         timer = threading.Timer(STARTUP_WAIT, self._startup_election)
         timer.daemon = True                  # don't block Ctrl+C during the first seconds
         timer.start()
+        threading.Thread(target=self._watch_majority, daemon=True).start()
+
+    def _watch_majority(self) -> None:
+        """Every heartbeat interval: step down without a majority, or elect once it is back."""
+        while self.node.running.is_set():
+            time.sleep(HEARTBEAT_INTERVAL)
+            m = self.node.membership
+            if self.is_leader() and not self.has_majority():
+                m.leader_id = None
+                log(f"[{self.node.node_id}] lost the majority ({self.reachable()} of "
+                    f"{self.majority()} needed), stepping down")
+            elif (m.leader_id is None and self._has_run and not self._running
+                  and self.has_majority()):
+                self.start_election()
 
     def _startup_election(self) -> None:
         # Skip if an election already ran before the timer fired (e.g. the current leader
@@ -118,6 +151,13 @@ class Election:
 
     def _become_leader(self) -> None:
         m = self.node.membership
+        if not self.has_majority():
+            if not self._waiting_logged:
+                log(f"[{self.node.node_id}] no majority ({self.reachable()} of {self.majority()} "
+                    f"needed), not taking leadership; waiting for more controllers")
+                self._waiting_logged = True
+            return
+        self._waiting_logged = False
         m.term += 1
         m.leader_id = self.node.node_id
         log(f"[{self.node.node_id}] I am the leader (term {m.term})")
@@ -150,6 +190,10 @@ class Election:
         if msg["term"] < m.term:
             log(f"[{self.node.node_id}] ignored stale COORDINATOR from {msg['sender']} "
                   f"(term {msg['term']} < {m.term})")
+            if self.is_leader():
+                # The sender is an old leader that missed our election (e.g. it was frozen or
+                # cut off). Tell it who leads now, otherwise it keeps believing it is leader.
+                self._announce_again(addr)
             return
         if self.rank_of(msg) < self.my_rank():
             # A lower node claims leadership: bully rule says we take over.

@@ -102,7 +102,9 @@ class Multicast:
         return self.node.membership.peers(role="controller")
 
     def majority(self) -> int:
-        size = max(MIN_CONTROLLERS, self._peak_controllers)
+        with self._lock:
+            self._peak_controllers = max(self._peak_controllers, len(self._controllers()) + 1)
+            size = max(MIN_CONTROLLERS, self._peak_controllers)
         return size // 2 + 1
 
     def _deliver(self, entry: dict) -> None:
@@ -129,6 +131,11 @@ class Multicast:
         with self._lock:
             if req_id in self._req_to_seq:
                 log(f"[{self.node.node_id}] duplicate request {req_id[:8]}, already #{self._req_to_seq[req_id]}")
+                return
+            if len(self._controllers()) + 1 < self.majority():
+                # Second guard next to the election rule: a leader cut off from the majority
+                # must not number new commands (they could never commit). The submitter retries.
+                log(f"[{self.node.node_id}] no majority reachable, not ordering request {req_id[:8]}")
                 return
             entry = {"seq": self.last_applied + 1, "term": self.node.membership.term,
                      "cmd": cmd, "req_id": req_id}
@@ -213,14 +220,18 @@ class Multicast:
         if term < m.term:
             return False
         if term > m.term:
+            # A newer term exists. If we were leader, we are an old leader that missed the
+            # election (frozen, cut off): step down and follow the new one.
+            if m.leader_id == self.node.node_id:
+                log(f"[{self.node.node_id}] {msg['sender']} leads a newer term ({term} > {m.term}), stepping down")
             m.term = term
             m.leader_id = msg["sender"]
-        return msg["sender"] == m.leader_id
+        return msg["sender"] == m.leader_id      # same term: only the leader's messages count
 
     def handle_seq(self, msg: dict, addr) -> None:
         # msg["term"] is the sender's current term; entry["term"] is when the entry was created
         # (a new leader resends older entries with their original term).
-        if self._is_leader() or not self._accept_from(msg, msg["term"]):
+        if not self._accept_from(msg, msg["term"]):
             return
         entry = msg["entry"]
         with self._lock:
@@ -237,7 +248,7 @@ class Multicast:
         self.node.send(self.node.make(messages.ACK, upto=upto), addr)
 
     def handle_sync(self, msg: dict, addr) -> None:
-        if self._is_leader() or not self._accept_from(msg, msg["term"]):
+        if not self._accept_from(msg, msg["term"]):
             return
         with self._lock:
             upto = self.last_applied

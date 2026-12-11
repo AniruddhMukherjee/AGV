@@ -19,6 +19,7 @@ Handlers are called as handler(msg, addr).
 """
 
 import threading
+import time
 
 from common.log import log
 from common import messages, net
@@ -38,14 +39,17 @@ class Node:
 
         self._handlers = {}
         self.running = threading.Event()
+        self.started = time.monotonic()               # for uptime(), see the duplicate-ID check
 
     # --- routing ---------------------------------------------------------
     def on(self, msg_type: str, handler) -> None:
         self._handlers.setdefault(msg_type, []).append(handler)
 
     def _dispatch(self, msg: dict, addr) -> None:
-        if msg.get("sender") == self.node_id:
+        if msg.get("sender") == self.node_id and msg["type"] not in (messages.HELLO, messages.ID_TAKEN):
             return                                    # our own broadcast echoed back
+        # HELLO and ID_TAKEN with our own ID still go to discovery: it checks whether they
+        # are our own echo or a second process started with the same --id.
         for handler in self._handlers.get(msg["type"], []):
             try:
                 handler(msg, addr)
@@ -65,6 +69,9 @@ class Node:
                     break                             # socket closed on shutdown
                 continue
             self._dispatch(msg, addr)
+
+    def uptime(self) -> float:
+        return time.monotonic() - self.started
 
     # --- sending ---------------------------------------------------------
     def make(self, msg_type: str, **fields) -> dict:

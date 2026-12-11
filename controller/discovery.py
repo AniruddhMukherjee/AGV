@@ -18,11 +18,16 @@ What goes here:
    the current leader and term. Re-announcements from known nodes get no reply.
 3. The new node merges that list into its membership table.
 
+Duplicate IDs: node IDs are given by hand (--id), so two processes could get the same one,
+which would break the election. A node that hears a HELLO with its own ID from a different
+IP:port replies ID_TAKEN with its uptime. Both sides do this; the younger process exits.
+
 Why re-announce: a node cannot tell "I am the first" from "my broadcast was lost".
 If two groups form, the periodic HELLO lets them find each other within HELLO_INTERVAL;
 election then merges them under one leader (see on_new_peer in election.py).
 """
 
+import os
 import threading
 import time
 
@@ -38,6 +43,7 @@ class Discovery:
         self._new_peer_callbacks = []
         node.on(messages.HELLO, self.handle_hello)
         node.on(messages.PEER_LIST, self.handle_peer_list)
+        node.on(messages.ID_TAKEN, self.handle_id_taken)
 
     def on_new_peer(self, callback) -> None:
         """callback(node_id, role) runs whenever a node we did not know is added."""
@@ -67,6 +73,9 @@ class Discovery:
 
     def handle_hello(self, msg: dict, addr) -> None:
         sender = msg["sender"]
+        if sender == self.node.node_id:
+            self._check_id_clash(msg, addr)
+            return
         # Use the IP the sender advertises, not the packet's source IP: a laptop with several
         # adapters (e.g. Windows Mobile Hotspot, 192.168.137.1) sends the same HELLO out of each,
         # with different source IPs, which made the address flip back and forth.
@@ -93,6 +102,21 @@ class Discovery:
             term=self.node.membership.term,
         )
         self.node.send(reply, peer_addr)
+
+    # --- duplicate IDs ---------------------------------------------------------
+    def _check_id_clash(self, msg: dict, addr) -> None:
+        their_addr = (msg.get("ip") or addr[0], msg["port"])
+        if their_addr == (local_ip(), self.node.port):
+            return                                    # our own broadcast echoed back
+        log(f"[{self.node.node_id}] another process uses my ID {self.node.node_id} at {their_addr}")
+        self.node.send(self.node.make(messages.ID_TAKEN, uptime=self.node.uptime()), their_addr)
+
+    def handle_id_taken(self, msg: dict, addr) -> None:
+        if self.node.uptime() < msg["uptime"]:
+            log(f"[{self.node.node_id}] ID {self.node.node_id} is already taken by a node at {addr[0]} "
+                f"that started earlier. Restart this one with a different --id. Exiting.")
+            os._exit(1)
+        # we are the older one: the other process gets our ID_TAKEN and exits
 
     def handle_peer_list(self, msg: dict, addr) -> None:
         me = msg["me"]

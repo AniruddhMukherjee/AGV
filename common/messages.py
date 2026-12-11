@@ -27,6 +27,7 @@ import uuid
 # Discovery
 HELLO = "HELLO"
 PEER_LIST = "PEER_LIST"
+ID_TAKEN = "ID_TAKEN"    # "this node ID is already used by me" (duplicate --id)
 # Liveness
 HEARTBEAT = "HEARTBEAT"
 # Bully election
@@ -47,7 +48,7 @@ SYNC = "SYNC"          # leader -> followers, every second: "my log ends at #N"
 CATCHUP = "CATCHUP"    # (reserved; catch-up is done with SYNC + NACK)
 
 ALL_TYPES = {
-    HELLO, PEER_LIST, HEARTBEAT, ELECTION, ANSWER, COORDINATOR,
+    HELLO, PEER_LIST, ID_TAKEN, HEARTBEAT, ELECTION, ANSWER, COORDINATOR,
     RESERVE, RELEASE, GRANT, DENY, SUBMIT, SEQ, ACK, NACK, SYNC, CATCHUP,
 }
 

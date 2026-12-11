@@ -28,7 +28,8 @@ def main():
     discovery = Discovery(node)
     heartbeat = Heartbeat(node)
     multicast = Multicast(node, drop_rate=args.drop)
-    election = Election(node, heartbeat, discovery, last_seq=lambda: multicast.last_applied)
+    election = Election(node, heartbeat, discovery,
+                        last_seq=lambda: multicast.last_applied, majority=multicast.majority)
     state = State(node, multicast)
 
     node.start()
