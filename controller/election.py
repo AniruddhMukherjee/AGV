@@ -201,6 +201,7 @@ class Election:
             self.start_election()
             return
         changed = m.leader_id != msg["leader"]
+        self._waiting_logged = False         # we have a leader again; log "no majority" next time
         m.term = msg["term"]
         m.leader_id = msg["leader"]
         self._got_coordinator.set()
