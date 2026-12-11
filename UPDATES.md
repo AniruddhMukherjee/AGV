@@ -14,7 +14,14 @@ Prompted by the leader election slides (06, slide 47: "ensuring one active leade
 - **Second guard** (`multicast.py`): a leader without a reachable majority refuses to number new commands.
 - **Duplicate IDs** (`discovery.py`, new message `ID_TAKEN`): a node that hears a `HELLO` with its own ID from another IP:port replies with its uptime; the younger process exits. Covers slide 06 on unique IDs without switching to UUIDs.
 - **Behaviour change:** a single controller no longer becomes leader on its own; it waits for a second one (majority 2 of 3).
-- Tested on Linux (3 controllers on one machine): lone C1 waits; C2 then C3 take over as they join; A1 reserves and releases; leader cut off steps down; leader frozen while A1 held Z1+Z2 → C2 elected (term 2), A2 correctly denied Z2; C3 resumed, followed C2 and caught up, tables identical; duplicate `--id 1` exited in ~1 s; multicast with `--drop 0.4` still gives identical logs. **Windows / VM test pending.**
+- Tested on Linux (3 controllers on one machine): lone C1 waits; C2 then C3 take over as they join; A1 reserves and releases; leader cut off steps down; leader frozen while A1 held Z1+Z2 → C2 elected (term 2), A2 correctly denied Z2; C3 resumed, followed C2 and caught up, tables identical; duplicate `--id 1` exited in ~1 s; multicast with `--drop 0.4` still gives identical logs.
+- **Tested on Windows** (3 controllers): lone C1 waits; C2, then C3 take over; duplicate `--id 1` exits; after stopping C3 then C2, C1 stays without a leader (`no majority (1 of 2 needed)`).
+- **Tested on three Linux VMs** (Kali, VirtualBox bridged, `192.168.1.11–13`), together with the reservation table:
+  - C1 alone waits; C2 then C3 take over as they join.
+  - A1 (fake AGV on VM1) granted Z1+Z2 across machines; all three tables identical.
+  - **Real network split:** VM3 (leader C3) cut off with `nmcli device disconnect eth0` while A1 held Z1+Z2. C3 stepped down (lost the majority); C1 and C2 elected C2. A2 asked for Z2+Z3 during the split and was correctly denied (Z2 held by A1). After reconnecting, C3 followed C2 and caught up. One leader throughout, identical logs and tables.
+  - Duplicate `--id 1` started on VM3 exited (`ID_TAKEN`).
+- Note: after `ip link set eth0 down/up` a VM can come back with only IPv6 (no IPv4, so no broadcast and no GitHub). Use `nmcli device disconnect/connect eth0` for split tests; `sudo systemctl restart NetworkManager` fixes a VM stuck without IPv4.
 - **Known gap found:** entries a cut-off leader numbers before its heartbeat timeout stay in its own log (never committed). To fix: drop uncommitted entries on rejoin.
 - **Decided:** the log stays in memory (no durable store); a restarted node replays it from its peers.
 
@@ -30,7 +37,7 @@ Prompted by the leader election slides (06, slide 47: "ensuring one active leade
 - New `tests/fake_agv.py`: stand-in AGV that discovers controllers, reserves zones, sends heartbeats, retries via the next controller, and can `--crash`.
 - `controller/__main__.py` creates the state module; the status line shows the zones held.
 - Tested on Linux (3 controllers): reserve + release; two AGVs racing for Z3 (one granted, one denied, same everywhere); AGV crash frees its zone; leader killed while an AGV holds a zone (release succeeds via a follower); same `req_id` three times (ordered once, answered three times); restarted controller rebuilds the table.
-- **Tested on Windows** (3 controllers + 4 fake AGVs, 7 terminals): reserve/release, conflict (`A3` denied `Z3+Z4` because `A2` held `Z3`, and `Z4` not taken: all-or-nothing), crashed AGV's zone freed by `RELEASE_ALL`, **leader killed while `A1` held `Z1+Z2`**: the new leader kept the reservation and `A1`'s `RELEASE` reached it via a follower. All controllers had identical logs and tables. VM test pending.
+- **Tested on Windows** (3 controllers + 4 fake AGVs, 7 terminals): reserve/release, conflict (`A3` denied `Z3+Z4` because `A2` held `Z3`, and `Z4` not taken: all-or-nothing), crashed AGV's zone freed by `RELEASE_ALL`, **leader killed while `A1` held `Z1+Z2`**: the new leader kept the reservation and `A1`'s `RELEASE` reached it via a follower. All controllers had identical logs and tables. Also tested on three Linux VMs (see the entry above).
 
 ---
 

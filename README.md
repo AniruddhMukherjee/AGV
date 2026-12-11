@@ -312,6 +312,7 @@ Testing flags:
 | Leader cut off from both followers (followers frozen) | leader steps down: `lost the majority (1 of 2 needed)` |
 | Leader frozen, then resumed | the other two elect a new leader (term 2) and serve AGVs; the old leader wakes up, is told about term 2, follows and catches up. One leader throughout, identical tables |
 | Second process started with an existing `--id` | the younger one exits within ~1 s (`ID_TAKEN`) |
+| Three Linux VMs: real split of the leader (`nmcli device disconnect eth0`) while an AGV holds zones | cut-off leader steps down, the other two elect a new leader and keep the reservation (a conflicting request is denied); after reconnecting the old leader follows and catches up |
 
 ## Demo scenarios (target)
 1. Start 3 controllers and 2 AGVs; they find each other with no IPs configured.
