@@ -226,13 +226,13 @@ AGV/
 | Anish Tangadpalliwar |
 
 ## Who owns what
-| Part | Files | Owner |
-|---|---|---|
-| Discovery | `controller/discovery.py` | |
-| Leader election and heartbeat | `controller/election.py`, `controller/heartbeat.py` | |
-| Ordered multicast | `controller/multicast.py` | |
-| Fault tolerance, state, AGV | `controller/state.py`, `agv/` | |
-| Shared code | `common/`, `controller/node.py`, `controller/membership.py` | everyone, changes agreed in the group chat |
+| Part | Files |
+|---|---|
+| Discovery | `controller/discovery.py` |
+| Leader election and heartbeat | `controller/election.py`, `controller/heartbeat.py` |
+| Ordered multicast | `controller/multicast.py` |
+| Fault tolerance, state, AGV | `controller/state.py`, `agv/` |
+| Shared code | `common/`, `controller/node.py`, `controller/membership.py` |
 
 ## Working rules
 For now everyone works on `main` (no separate branches yet).
