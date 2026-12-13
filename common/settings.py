@@ -22,3 +22,15 @@ NACK_RETRY = 1.0                # don't repeat a NACK for the same range sooner 
 BUFFER_SIZE = 65535
 
 AGV_RELEASE_GRACE = 5.0         # an AGV gone this long (after heartbeat removed it) loses its zones
+
+# --- Warehouse and AGV client ---------------------------------------------------
+# The grid is defined here only, so every AGV plans in the same warehouse.
+# Controllers don't use it: to them a zone is just a name.
+GRID_ROWS = 4                   # zones are named Z<row>-<col>, 1-based: Z1-1 ... Z4-4
+GRID_COLS = 4
+AGV_MOVE_TIME = 1.0             # seconds an AGV needs to drive through one zone
+AGV_REPLY_TIMEOUT = 2.0         # wait this long for GRANT / DENY before resending
+AGV_RETRIES = 5                 # resends of one request (same req_id) before giving up
+AGV_DENIES_BEFORE_REROUTE = 3   # after this many DENYs in a row, plan a route around the conflict
+AGV_BACKOFF_MIN = 0.5           # wait a random time in this range after a DENY,
+AGV_BACKOFF_MAX = 2.0           # so two blocked AGVs don't retry in lockstep

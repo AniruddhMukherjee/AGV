@@ -1,1 +1,1 @@
-
+"""AGV client: a simulated vehicle that reserves zones from the controllers."""
