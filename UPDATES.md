@@ -5,6 +5,28 @@ For what the project is and how to run it, see [README.md](README.md).
 
 ---
 
+## 2026-12-14: AGV client
+
+The real AGV client replaces `tests/fake_agv.py` for demos (the fake stays as a low-level test tool). No controller changes were needed: to the controllers a zone is just a name.
+
+- **`agv/grid.py`**: warehouse grid, size set once in `common/settings.py` (`GRID_ROWS`, `GRID_COLS`, default 4x4), zone names `Z<row>-<col>`. Straight L-shaped route (horizontal first, predictable for demos) and a shortest route around blocked zones (breadth-first search). Unit tests in `tests/test_grid.py` (9 pass).
+- **`agv/link.py`**: talking to the controllers. `HELLO` -> `PEER_LIST`, heartbeats to all controllers, and controllers' heartbeats tell the AGV which controllers are alive (late joiners are learned, dead ones skipped). A request goes to the leader first, then to the other live controllers, always with the same `req_id`. Whoever answers `GRANT` / `DENY` is the leader. No answer at all returns `None`.
+- **`agv/vehicle.py`**: the robot. Claims its start zone, reserves the whole route at once, drives one zone per second, releases each zone after leaving it (in the background), waits a random 0.5–2 s after a `DENY`, re-routes around the zones named in the `DENY` after 3 denies in a row. No answer -> keep the same `req_id` and wait; it never moves without a `GRANT`.
+- **`agv/__main__.py`**: `python -m agv --id A1 --start Z1-1 --route Z1-4` (scripted) or `--random --seed N [--trips K]` (repeatable random). After the last target the AGV parks and keeps its zone. Ctrl+C releases everything it holds.
+- **New settings**: grid size, `AGV_MOVE_TIME`, `AGV_REPLY_TIMEOUT`, `AGV_RETRIES`, `AGV_DENIES_BEFORE_REROUTE`, `AGV_BACKOFF_MIN/MAX`.
+- **Decisions**:
+  - Grid size is a global setting, not a command-line option, so all AGVs always plan in the same warehouse.
+  - Whole-route reservation: no hold-and-wait while moving, so no deadlock between moving AGVs. Trade-off: a moving AGV blocks its whole route. Reserving step by step in a fixed zone order would use zones better (possible future work).
+  - Parked AGVs hold the zone they stand on (realistic). Two parked AGVs blocking each other's routes are resolved by re-routing.
+- **Bugs found and fixed while testing**: Ctrl+C during a drive forgot the granted zones not reached yet; two random AGVs could pick the same start zone (now the second picks another); after a re-route the log printed the old `DENY` reason.
+- **Tested**:
+  - Linux: link against 3 controllers (grant, conflict, leader killed, late controller, no majority -> no answer); scripted 3-AGV conflict; 4 random AGVs for 30 s with identical controller logs; Ctrl+C mid-drive leaves an empty table.
+  - Windows (3 controllers + 3 AGVs, 6 terminals): A2 parked on Z1-3, A3 crossing column 2, A1 from Z1-1 to Z1-4. A1 was denied, re-routed via row 2, denied again while A3 was still there, re-routed via row 3 and was granted 7 zones. All zones released after leaving and on Ctrl+C; entries #1–#24 identical on all three controllers.
+- **Observation**: with 3 denies before re-routing, AGVs sometimes detour around a *moving* AGV that would have passed a second later. A tuning choice (`AGV_DENIES_BEFORE_REROUTE`), not a correctness issue; left at 3 because re-routing is good to show in the demo.
+- **Next**: fix the known gap (a cut-off leader keeps uncommitted entries), logical time decision, AGV client on the VMs, demo script.
+
+---
+
 ## 2026-12-10: At most one leader, duplicate-ID check
 
 Prompted by the leader election slides (06, slide 47: "ensuring one active leader under the uncertainty of failure versus network issues") and the professor's comment on our proposal ("there shouldn't be multiple leaders at the same time").

@@ -39,6 +39,9 @@ Each file is short and has a comment at the top explaining what it does.
 | 7 | `controller/heartbeat.py` | liveness checks and the `on_peer_dead` callback |
 | 8 | `controller/election.py` | bully election with ranks and terms |
 | 9 | `controller/__main__.py` | how all modules are created and started |
+| 10 | `agv/grid.py` | warehouse grid from `GRID_ROWS` x `GRID_COLS`, zone names `Z<row>-<col>`, routes |
+| 11 | `agv/link.py` | how an AGV finds controllers, heartbeats, and sends a request with retries |
+| 12 | `agv/vehicle.py` | the robot: reserve the whole route, drive, release behind, re-route on repeated `DENY` |
 
 ### 4. Run it and check each finished part
 Open 3 terminals in the repo root. Always use `python -m controller`, never `python controller/__main__.py`.
@@ -64,6 +67,15 @@ Start `--id 3` again. It rejoins, wins the election (highest ID), and C1/C2 prin
 
 **Follower crash**
 Kill C2 while C3 is leader. C2 is removed; the leader does not change.
+
+**AGV client (scripted conflict)**
+With the three controllers running, open three more terminals:
+```
+python -m agv --id A2 --start Z1-3 --route Z1-3      # parks on Z1-3
+python -m agv --id A1 --start Z1-1 --route Z1-4      # start these two right after each other
+python -m agv --id A3 --start Z4-2 --route Z1-2
+```
+Expected: A3 drives up column 2. A1 is `DENIED (Z1-3 by A2)`, then prints `re-routing via ...` and drives around. Every controller's status line ends with `zones: A1:Z1-4, A2:Z1-3, A3:Z1-2`. Ctrl+C on an AGV prints `released [...] and left`.
 
 If a node never sees the others, check the *Windows notes* section below (firewall, VPN, Wi-Fi).
 
@@ -128,9 +140,9 @@ Checked against our project proposal (Group03.pdf) and the practical slides (01�
 | Topic | Proposal | Slides | State | Where |
 |---|---|---|---|---|
 | Message format, sockets, threads | no middleware | 03 | done | `common/`, `controller/node.py` |
-| Architectural model (hybrid) | AGVs client-server, controllers P2P with a leader | 03 | mostly: controller P2P side and the controller side of client-server done; tested with `tests/fake_agv.py`; real AGV client to do | `controller/`, `agv/` |
+| Architectural model (hybrid) | AGVs client-server, controllers P2P with a leader | 03 | done: AGV client and controller group, tested on Windows | `controller/`, `agv/` |
 | Dynamic discovery, controllers | `HELLO` broadcast, `PEER_LIST` reply | 04 | done, tested (4 nodes, late join, restart, split groups merge); periodic `HELLO`, subnet broadcast | `controller/discovery.py` |
-| Dynamic discovery, AGVs | AGVs broadcast `HELLO` too | 04 | to do | `agv/` |
+| Dynamic discovery, AGVs | AGVs broadcast `HELLO` too | 04 | done: `HELLO` -> `PEER_LIST`; controllers that start later are learned from their heartbeats; dead ones are skipped | `agv/link.py` |
 | Failure detection | heartbeats, unreachable after missed beats | 04 | done, tested (crash, restart) | `controller/heartbeat.py` |
 | Leader election | bully (proposal text still mentions Raft: update it) | 06 (teaches ring algorithms LCR / HS; bully agreed with the professor: our controllers form a complete graph, not a ring) | done; majority rule (at most one leader), duplicate-ID check; tested on Windows, Linux VMs | `controller/election.py` |
 | Leader failover keeps reservations | yes | 06 ("plan for leader failures") | done: every follower has the full log; the new leader re-confirms it | `election.py` + `multicast.py` |
@@ -138,7 +150,9 @@ Checked against our project proposal (Group03.pdf) and the practical slides (01�
 | Replicated reservation table | same commands, same order on every controller | – | done; all-or-nothing reservation of a path; rebuilt from the log after a restart | `controller/state.py` |
 | Release a dead AGV's zones | after heartbeat timeout | – | done; leader issues a sequenced `RELEASE_ALL` after `AGV_RELEASE_GRACE` (5 s) | `controller/state.py` |
 | Catch-up for rejoining nodes | send last sequence number, replay missing entries | – | done: log via `SYNC` + `NACK`, table rebuilt by replaying it | `controller/multicast.py` |
-| Retries and duplicate requests | client-side request IDs | – | done on the controller side: a retried `req_id` is ordered once and the stored answer is re-sent; fake AGV retries via the next controller | `controller/state.py`, `tests/fake_agv.py` |
+| Retries and duplicate requests | client-side request IDs | – | done: a retried `req_id` is ordered once and the stored answer is re-sent; the AGV resends the same `req_id` to the leader, then to the other live controllers | `controller/state.py`, `agv/link.py` |
+| AGV client | simulated vehicles | – | done: configurable grid, whole-route reservation, release-as-you-go, re-routing, scripted and seeded-random modes, clean shutdown | `agv/` |
+| Deadlock freedom | ordering prevents deadlock | – | done: whole route reserved at once (no hold-and-wait while moving); parked AGVs hold one zone, conflicts between them resolved by re-routing | `controller/state.py`, `agv/vehicle.py` |
 | Durable local store | log on disk | 06 ("durability of leader state" is a design choice) | decided: log kept in memory; a restarted node replays it from its peers. Lost only if every controller crashes at once | – |
 | Logical time | not in proposal | 05 | not used; sequence numbers do the ordering | – |
 | Demo on 2 physical machines | – | 01 | tested on home Wi-Fi: two Windows laptops, and three Linux VMs (eduroam blocks broadcast) | – |
@@ -165,10 +179,15 @@ AGV/
 │   ├── election.py      bully election (ELECTION / ANSWER / COORDINATOR), leader terms
 │   ├── multicast.py     sequencer-based total order: SUBMIT / SEQ / SYNC / ACK / NACK
 │   └── state.py         replicated reservation table, GRANT / DENY, releases zones of crashed AGVs
-├── agv/                 simulated vehicle (to do)
+├── agv/
+│   ├── __main__.py      entry point: python -m agv --id A1 --start Z1-1 --route Z1-4 (or --random --seed N)
+│   ├── grid.py          warehouse geometry: zone names, neighbours, straight route, route around blocked zones
+│   ├── link.py          talking to the controllers: HELLO, heartbeats, request with retries, leader tracking
+│   └── vehicle.py       one robot: claim start zone, reserve route, drive, release behind, re-route, shutdown
 ├── viewer/              optional display
 ├── tests/
-│   └── fake_agv.py      stand-in AGV: discovers controllers, reserves zones, retries, can crash
+│   ├── test_grid.py     unit tests for agv/grid.py (python -m unittest tests.test_grid -v)
+│   └── fake_agv.py      low-level test tool: reserve given zones, hold, release or crash
 └── docs/
 ```
 
@@ -211,6 +230,21 @@ AGV/
 5. **Crashed AGVs:** the leader checks every second which AGVs hold zones. One missing from the membership table for `AGV_RELEASE_GRACE` (5 s) gets a sequenced `RELEASE_ALL`, so every copy frees its zones at the same point in the order.
 6. The table is only changed by log entries, so a restarted controller rebuilds it by catching up the log.
 
+### AGV client
+Rules (these are what keeps the warehouse safe):
+1. **Never enter a zone without a `GRANT` for it.** No answer means wait, not move. With no majority reachable (e.g. a lone controller), nobody answers, so AGVs stop safely.
+2. **Reserve the whole route at once.** A moving AGV never holds part of a route while waiting for the rest (no hold-and-wait), so moving AGVs can't deadlock.
+3. **Release each zone right after leaving it**, so others can use it sooner. Releasing can't cause a deadlock.
+4. **A parked AGV holds only its own zone.** Two parked AGVs can block each other's routes; after `AGV_DENIES_BEFORE_REROUTE` (3) denies in a row, an AGV plans the shortest route around the zones named in the `DENY`. If no route exists, it gives up that target (scripted mode retries it later).
+
+One trip: straight L-shaped route (horizontal first) -> `RESERVE` all of it -> `GRANT`: drive one zone per `AGV_MOVE_TIME` (1 s), releasing the zone behind; `DENY`: wait a random 0.5–2 s, retry; no answer: resend the same `req_id`, keep waiting.
+
+The grid size is set once in `common/settings.py` (`GRID_ROWS`, `GRID_COLS`) so every AGV plans in the same warehouse. Controllers don't use it: to them a zone is just a name.
+
+**Start zone:** at startup an AGV reserves the zone it stands on. If it's taken, an explicit `--start` stops with a message; a random start picks another zone.
+
+**Leaving:** Ctrl+C releases the zone it stands on plus any granted zones not reached yet. Closing the window instead is a crash: controllers free its zones about 5 s after its heartbeats stop.
+
 ### Heartbeat
 - Every `HEARTBEAT_INTERVAL` (1 s) each node sends `HEARTBEAT` to all known peers.
 - A peer not heard from for `HEARTBEAT_TIMEOUT` (3 s) is removed and the `on_peer_dead` callbacks run.
@@ -226,13 +260,13 @@ AGV/
 | Anish Tangadpalliwar |
 
 ## Who owns what
-| Part | Files |
-|---|---|
-| Discovery | `controller/discovery.py` |
-| Leader election and heartbeat | `controller/election.py`, `controller/heartbeat.py` |
-| Ordered multicast | `controller/multicast.py` |
-| Fault tolerance, state, AGV | `controller/state.py`, `agv/` |
-| Shared code | `common/`, `controller/node.py`, `controller/membership.py` |
+| Part | Files | Owner |
+|---|---|---|
+| Discovery | `controller/discovery.py` | |
+| Leader election and heartbeat | `controller/election.py`, `controller/heartbeat.py` | |
+| Ordered multicast | `controller/multicast.py` | |
+| Fault tolerance, state, AGV | `controller/state.py`, `agv/` | |
+| Shared code | `common/`, `controller/node.py`, `controller/membership.py` | everyone, changes agreed in the group chat |
 
 ## Working rules
 For now everyone works on `main` (no separate branches yet).
@@ -258,12 +292,22 @@ python -m controller --id 3
 ```
 Each node prints its member list, leader, term and log position every 5 seconds.
 
-Fake AGV (stand-in until the real AGV client exists), from the repo root while controllers run:
+AGV client, from the repo root while controllers run (zones are `Z<row>-<col>`, default grid 4x4):
 ```
-python tests/fake_agv.py --id A1 --zones Z1,Z2 --hold 10      # reserve, hold 10 s, release
-python tests/fake_agv.py --id A2 --zones Z3 --hold 5 --crash  # reserve, then exit without releasing
+python -m agv --id A1 --start Z1-1 --route Z1-4,Z4-4      # visit targets in order, then park
+python -m agv --id A2 --random --seed 2                   # random start and targets, forever
+python -m agv --id A3 --start Z4-1 --random --seed 3 --trips 5
 ```
-Start two fake AGVs for the same zone at the same moment to see exactly one `GRANTED` and one `DENIED`.
+Same seed, same targets (repeatable runs). Ctrl+C leaves cleanly.
+
+Fake AGV (low-level test tool: reserve exactly the given zones, hold, release or crash):
+```
+python tests/fake_agv.py --id A1 --zones Z1-1,Z1-2 --hold 10      # reserve, hold 10 s, release
+python tests/fake_agv.py --id A2 --zones Z3-3 --hold 5 --crash    # reserve, then exit without releasing
+```
+Start two fake AGVs for the same zone at the same moment to see exactly one `GRANTED` and one `DENIED`. With only one controller left (no majority), a fake AGV gets no answer and gives up after 5 tries.
+
+Unit tests: `python -m unittest tests.test_grid -v`.
 
 Testing flags:
 - `--test-multicast`: this node submits a numbered TEST command every 3 s (use on one node).
@@ -312,11 +356,18 @@ Testing flags:
 | Leader cut off from both followers (followers frozen) | leader steps down: `lost the majority (1 of 2 needed)` |
 | Leader frozen, then resumed | the other two elect a new leader (term 2) and serve AGVs; the old leader wakes up, is told about term 2, follows and catches up. One leader throughout, identical tables |
 | Second process started with an existing `--id` | the younger one exits within ~1 s (`ID_TAKEN`) |
+| `agv/grid.py` unit tests | 9 tests pass (names, neighbours, routes, routing around blocks, seeded randomness) |
+| AGV link against 3 controllers | `GRANT`, conflicting request `DENY`; leader killed -> `RELEASE` via the next controller, new leader learned from the reply; controller started later learned from its heartbeats; only one controller left -> no answer after 5 tries |
+| Scripted conflict (Windows): A2 parked on Z1-3, A3 crossing column 2, A1 from Z1-1 to Z1-4 | A1 denied, re-routed via row 2, denied again (A3 still there), re-routed via row 3 and granted 7 zones; every zone released after leaving; entries #1–#24 identical on all three controllers |
+| Four AGVs, random targets, 30 s (Linux) | ~25 trips, many `DENY`s and several re-routes, no errors, identical logs on all controllers |
+| Ctrl+C while driving | the AGV releases its current zone and the granted zones it had not reached; table ends empty |
+| Two random AGVs pick the same start zone | the second one is denied and picks another start zone |
 | Three Linux VMs: real split of the leader (`nmcli device disconnect eth0`) while an AGV holds zones | cut-off leader steps down, the other two elect a new leader and keep the reservation (a conflicting request is denied); after reconnecting the old leader follows and catches up |
 
 ## Demo scenarios (target)
-1. Start 3 controllers and 2 AGVs; they find each other with no IPs configured.
-2. Two AGVs request the same zone at the same moment; exactly one gets it, and every replica agrees.
-3. Kill the leader; a new one is elected and existing reservations are kept.
-4. Kill an AGV; its zones are released.
-5. Restart a crashed controller; it catches up on the log before serving requests.
+1. Start 3 controllers and 3 AGVs; they find each other with no IPs configured.
+2. Scripted conflict: a parked AGV blocks another's route; it is denied, re-routes and drives around. Every replica shows the same table.
+3. Kill the leader while AGVs drive; a new one is elected, reservations are kept, AGVs keep driving and their releases reach the new leader.
+4. Close an AGV's window (crash); its zones are released about 5 s later.
+5. Restart a crashed controller; it catches up on the log.
+6. Cut off controllers until no majority is left: AGVs get no answer and stop safely; bring one back and they continue.
