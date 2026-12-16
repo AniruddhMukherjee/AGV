@@ -5,7 +5,11 @@ Rules (the ones we defend in the report):
   2. Reserve the whole route at once (all or nothing), so a moving AGV never waits
      while holding part of a route (no hold-and-wait -> no deadlock between moving AGVs).
   3. Release each zone as soon as the AGV has left it, so others can use it sooner.
-  4. A parked AGV holds only the zone it stands on. If two parked AGVs block each other's
+  4. FIFO per AGV: a new RESERVE is sent only after all earlier RELEASEs are confirmed.
+     Total order makes every controller apply the same order, but not necessarily the order
+     this AGV sent them in: a late RELEASE of a zone could otherwise wipe out a new
+     RESERVE of the same zone (seen in testing when an AGV drives back where it came from).
+  5. A parked AGV holds only the zone it stands on. If two parked AGVs block each other's
      routes, repeated DENYs make them re-route around the blocked zones.
 
 One trip (go_to):
@@ -44,6 +48,8 @@ class Vehicle:
         self._releases = queue.Queue()               # zones left behind, released in the background
         self._releasing = None                       # the zone being released right now
         self._ahead = []                             # granted zones not entered yet
+        self._unconfirmed = 0                        # RELEASEs sent to the queue but not confirmed yet
+        self._count_lock = threading.Lock()
         threading.Thread(target=self._release_loop, daemon=True).start()
 
     def say(self, text: str) -> None:
@@ -70,6 +76,7 @@ class Vehicle:
         blocked, denies = set(), 0
         self.say(f"at {self.position}, target {target}, route {' '.join(path)}")
         while self.running:
+            self._wait_for_releases()                # FIFO: earlier RELEASEs are ordered first
             reply = self._ask(messages.RESERVE, path, Link.new_request_id())
             if reply is None:
                 return False                         # stopped
@@ -106,6 +113,8 @@ class Vehicle:
             self.position = zone
             self._ahead.pop(0)
             self.say(f"moved {left} -> {zone}")
+            with self._count_lock:
+                self._unconfirmed += 1
             self._releases.put(left)                 # the zone behind us is free for others
         self.say(f"arrived at {self.position}")
 
@@ -147,6 +156,20 @@ class Vehicle:
                     break
                 time.sleep(AGV_REPLY_TIMEOUT)
             self._releasing = None
+            with self._count_lock:
+                self._unconfirmed -= 1
+
+    def _wait_for_releases(self) -> None:
+        """Block until every RELEASE we queued has been confirmed (usually instant)."""
+        logged = False
+        while self.running:
+            with self._count_lock:
+                if self._unconfirmed == 0:
+                    return
+            if not logged:
+                self.say("waiting for my releases to be confirmed before reserving")
+                logged = True
+            time.sleep(0.05)
 
     def _sleep(self, seconds: float) -> None:
         end = time.time() + seconds

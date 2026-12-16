@@ -5,6 +5,19 @@ For what the project is and how to run it, see [README.md](README.md).
 
 ---
 
+## 2026-12-17: FIFO per AGV (from lecture 07)
+
+Lecture 07 (reliable ordered multicast), slide 42, asks: if one client sends two updates, does **total** ordering guarantee the replicas apply them in the client's order? No. Total order only means every replica applies the same order. We had exactly this case.
+
+- **Bug:** an AGV releases the zone behind it in the background while it starts its next trip. If its next route returns to that zone, the new `RESERVE` could be ordered before the late `RELEASE`. The `RELEASE` then freed a zone the AGV had just reserved and was driving into, so another AGV could have been granted it.
+- **Reproduced:** 3 AGVs with `--route Zn-2,Zn-1` (drive one zone and straight back). Log: `#7 RESERVE A1 ['Z1-1'] -> granted`, `#8 RELEASE A1 ['Z1-1'] -> freed`. Final table was missing A1 and A3 although they were parked on their zones.
+- **Fix** (`agv/vehicle.py`): FIFO per AGV. The vehicle counts its unconfirmed `RELEASE`s and sends a new `RESERVE` only when the count is zero (usually instant; logs `waiting for my releases to be confirmed before reserving`). Controllers unchanged.
+- **Result:** every `RELEASE` is now ordered before the new `RESERVE`; final table correct (`A1:Z1-1, A2:Z2-1, A3:Z3-1`). 4 random AGVs for 25 s: no errors, identical logs on all controllers, empty table after Ctrl+C.
+- **For the report:** total order across all clients plus FIFO per client. The lecture's slide 40, case 5 ("both") applies to us.
+- **Also checked against lecture 07:** hold-back queue, duplicate discarding, NACK, heartbeat-style detection of a lost last message (our `SYNC`), re-sending lost NACKs, keeping sent messages (whole log, needed for catch-up), sequencer-based total order, sequencer crash, dynamic membership and non-member senders all match. Open: the lecture uses IP multicast (group address); we send `SEQ` to each controller separately.
+
+---
+
 ## 2026-12-14: AGV client
 
 The real AGV client replaces `tests/fake_agv.py` for demos (the fake stays as a low-level test tool). No controller changes were needed: to the controllers a zone is just a name.

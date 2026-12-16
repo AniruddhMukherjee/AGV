@@ -235,7 +235,8 @@ Rules (these are what keeps the warehouse safe):
 1. **Never enter a zone without a `GRANT` for it.** No answer means wait, not move. With no majority reachable (e.g. a lone controller), nobody answers, so AGVs stop safely.
 2. **Reserve the whole route at once.** A moving AGV never holds part of a route while waiting for the rest (no hold-and-wait), so moving AGVs can't deadlock.
 3. **Release each zone right after leaving it**, so others can use it sooner. Releasing can't cause a deadlock.
-4. **A parked AGV holds only its own zone.** Two parked AGVs can block each other's routes; after `AGV_DENIES_BEFORE_REROUTE` (3) denies in a row, an AGV plans the shortest route around the zones named in the `DENY`. If no route exists, it gives up that target (scripted mode retries it later).
+4. **FIFO per AGV.** A new `RESERVE` is sent only after all of the AGV's earlier `RELEASE`s are confirmed. Total order gives every controller the same order, but not necessarily the order one AGV sent its requests in (lecture 07, "total vs FIFO"). Without this, a late `RELEASE` of a zone could wipe out a new `RESERVE` of the same zone.
+5. **A parked AGV holds only its own zone.** Two parked AGVs can block each other's routes; after `AGV_DENIES_BEFORE_REROUTE` (3) denies in a row, an AGV plans the shortest route around the zones named in the `DENY`. If no route exists, it gives up that target (scripted mode retries it later).
 
 One trip: straight L-shaped route (horizontal first) -> `RESERVE` all of it -> `GRANT`: drive one zone per `AGV_MOVE_TIME` (1 s), releasing the zone behind; `DENY`: wait a random 0.5–2 s, retry; no answer: resend the same `req_id`, keep waiting.
 
@@ -361,6 +362,7 @@ Testing flags:
 | Scripted conflict (Windows): A2 parked on Z1-3, A3 crossing column 2, A1 from Z1-1 to Z1-4 | A1 denied, re-routed via row 2, denied again (A3 still there), re-routed via row 3 and granted 7 zones; every zone released after leaving; entries #1–#24 identical on all three controllers |
 | Four AGVs, random targets, 30 s (Linux) | ~25 trips, many `DENY`s and several re-routes, no errors, identical logs on all controllers |
 | Ctrl+C while driving | the AGV releases its current zone and the granted zones it had not reached; table ends empty |
+| AGV drives back to the zone it just left (`--route Z1-2,Z1-1`), 3 AGVs | before the FIFO fix: `RESERVE Z1-1` ordered before the late `RELEASE Z1-1`, which then freed it, so the table lost the parked AGVs' zones. After: every `RELEASE` is ordered before the new `RESERVE`; final table correct |
 | Two random AGVs pick the same start zone | the second one is denied and picks another start zone |
 | Three Linux VMs: real split of the leader (`nmcli device disconnect eth0`) while an AGV holds zones | cut-off leader steps down, the other two elect a new leader and keep the reservation (a conflicting request is denied); after reconnecting the old leader follows and catches up |
 
