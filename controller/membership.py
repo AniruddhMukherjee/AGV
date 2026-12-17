@@ -7,6 +7,8 @@ All access goes through the lock because several threads use it.
 import threading
 import time
 
+from common.settings import HEARTBEAT_INTERVAL
+
 
 class Membership:
     def __init__(self, own_id: str):
@@ -14,15 +16,22 @@ class Membership:
         self.leader_id = None
         self.term = 0                    # increases with every new leader; stale leaders have a lower term
         self._peers = {}                 # node_id -> {"addr": (ip, port), "role": str, "last_seen": float}
+        self._left = set()               # IDs that said LEAVE: never re-added (IDs are random, not reused)
         self._lock = threading.Lock()
 
-    def add_or_update(self, node_id: str, addr, role: str) -> bool:
-        """Add a peer or refresh it. Returns True if the peer is new."""
+    def add_or_update(self, node_id: str, addr, role: str, heard: bool = True) -> bool:
+        """Add a peer or refresh it. Returns True if the peer is new.
+        heard=False: we only heard ABOUT it from someone else (PEER_LIST). It is then stored as
+        not recently heard, so it doesn't count towards the group size until its own heartbeat
+        arrives; if it never does (it already crashed), the timeout removes it soon."""
         if node_id == self.own_id:
             return False
         with self._lock:
+            if node_id in self._left:
+                return False             # a late heartbeat or second-hand PEER_LIST of a node that left
             is_new = node_id not in self._peers
-            self._peers[node_id] = {"addr": tuple(addr), "role": role, "last_seen": time.time()}
+            seen = time.time() if heard else time.time() - 1.6 * HEARTBEAT_INTERVAL
+            self._peers[node_id] = {"addr": tuple(addr), "role": role, "last_seen": seen}
             return is_new
 
     def touch(self, node_id: str) -> None:
@@ -30,6 +39,16 @@ class Membership:
         with self._lock:
             if node_id in self._peers:
                 self._peers[node_id]["last_seen"] = time.time()
+
+    def mark_left(self, node_id: str) -> None:
+        """The node said LEAVE: remove it and never add it again."""
+        with self._lock:
+            self._left.add(node_id)
+        self.remove(node_id)
+
+    def has_left(self, node_id: str) -> bool:
+        with self._lock:
+            return node_id in self._left
 
     def remove(self, node_id: str) -> None:
         with self._lock:

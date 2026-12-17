@@ -119,6 +119,7 @@ Diagram: `docs/architecture.png`
 |---|---|---|
 | `HELLO` | any new node → broadcast | announce itself |
 | `PEER_LIST` | controller → new node | current members and leader |
+| `LEAVE` | node → all peers, on Ctrl+C / SIGTERM | "remove me now": handled like a heartbeat timeout, but at once |
 | `ID_TAKEN` | node → process using the same ID | duplicate ID (random clash, or the same `--id` twice); carries uptime, the younger process exits |
 | `HEARTBEAT` | every node → every known peer | liveness (1 s interval, 3 s timeout) |
 | `ELECTION` / `ANSWER` / `COORDINATOR` | controller ↔ controller | bully election |
@@ -213,7 +214,7 @@ AGV/
 - **Majority rule:** a node only becomes leader if it can reach a majority of controllers (itself included; majority = more than half of the most controllers seen, at least 3). Every second the node checks: a leader without a majority steps down; a node without a leader starts an election once a majority is reachable again. A leader that receives `SEQ`, `SYNC` or `COORDINATOR` from a newer term also steps down. So a lone first controller waits for a second one, and after a split only the bigger side has a leader.
 - **Automatic IDs:** every process makes its own short random ID from a UUID (`common/ids.py`): `C-3f9a` for controllers, `A-b71c` for AGVs. Lecture 06 recommends UUIDs over hand-given numbers. `--id` still exists for testing.
 - **Duplicate IDs:** a node that hears a `HELLO` with its own ID from another IP:port sends `ID_TAKEN` with its uptime; the younger process exits (start it again for a new ID).
-- **Restarts:** a restarted node comes back with a new ID. So that the old ID doesn't count as a member until its heartbeat timeout (that would raise the majority for good), a new node from the same IP as a silent node of the same role replaces it at once: `... looks like a restart of silent ..., dropping ...`.
+- **Leaving and restarts:** on Ctrl+C (or SIGTERM) a node sends `LEAVE` to all peers, which remove it at once (`... left`) and never re-add that ID. A restarted node comes back with a new ID, so without this the old ID would count as a member until its timeout and raise the majority for good. The "largest group seen" also counts only controllers heard within the last 1.5 s. As a third safety net, a new node from the same IP as a silent node of the same role replaces it (`... looks like a restart of silent ..., dropping ...`). Remaining gap: a real crash plus a restart within ~1.5 s.
 
 ### Ordered multicast
 1. Any controller can submit a command; followers forward it to the leader (`SUBMIT`).
@@ -251,8 +252,8 @@ The grid size is set once in `common/settings.py` (`GRID_ROWS`, `GRID_COLS`) so 
 ### Heartbeat
 - Every `HEARTBEAT_INTERVAL` (1 s) each node sends `HEARTBEAT` to all known peers.
 - A peer not heard from for `HEARTBEAT_TIMEOUT` (3 s) is removed and the `on_peer_dead` callbacks run.
-- A heartbeat from an unknown node adds it back (covers a node dropped during a short network hiccup).
-- A restarted node gets a new port; its `HELLO` updates the stored address.
+- A heartbeat from an unknown node adds it back (covers a node dropped during a short network hiccup), unless that node said `LEAVE`.
+- `LEAVE` (sent on Ctrl+C / SIGTERM) removes the sender at once and runs the same `on_peer_dead` callbacks.
 
 ## Team
 | Member |
@@ -359,6 +360,8 @@ Testing flags:
 | Leader frozen, then resumed | the other two elect a new leader (term 2) and serve AGVs; the old leader wakes up, is told about term 2, follows and catches up. One leader throughout, identical tables |
 | Second process started with an existing `--id` | the younger one exits within ~1 s (`ID_TAKEN`) |
 | Automatic IDs: 3× `python server.py`, 3 AGVs without `--id` | IDs like `C-f4b6`, `A-f744`; election, scripted conflict and re-routing work as before |
+| Two quick Ctrl+C restarts of a follower in a row (0.4 s each) | others print `... (controller) left` at once; commits stay at `majority 2`; AGV granted afterwards |
+| Ctrl+C on the leader | followers print `... left`; new leader after about 1 s (was 3–4 s via timeout) |
 | Leader killed, then a follower restarted within 1.6 s (new ID) | `... looks like a restart of silent C-873d, dropping C-873d`; majority stays 2, a new AGV is granted (#19) |
 | `agv/grid.py` unit tests | 9 tests pass (names, neighbours, routes, routing around blocks, seeded randomness) |
 | AGV link against 3 controllers | `GRANT`, conflicting request `DENY`; leader killed -> `RELEASE` via the next controller, new leader learned from the reply; controller started later learned from its heartbeats; only one controller left -> no answer after 5 tries |

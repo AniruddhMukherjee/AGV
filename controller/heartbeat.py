@@ -17,7 +17,12 @@ Every HEARTBEAT_INTERVAL seconds a node:
 
 Other modules can react to a dead peer with:
     heartbeat.on_peer_dead(callback)      # callback(node_id, role)
-Election will use this to notice a dead leader; state will use it to release a dead AGV's zones.
+Election uses this to notice a dead leader.
+
+A node that shuts down cleanly (Ctrl+C) sends LEAVE first. It is handled exactly like a
+heartbeat timeout, only at once. This matters with automatic IDs: a node restarted quickly
+comes back with a new ID, and without LEAVE the old ID would still count as a member for up
+to HEARTBEAT_TIMEOUT, so the group would look bigger than it is (and the majority would rise).
 """
 
 import threading
@@ -34,6 +39,7 @@ class Heartbeat:
         self.node = node
         self._dead_callbacks = []
         node.on(messages.HEARTBEAT, self.handle_heartbeat)
+        node.on(messages.LEAVE, self.handle_leave)
 
     def on_peer_dead(self, callback) -> None:
         self._dead_callbacks.append(callback)
@@ -55,11 +61,23 @@ class Heartbeat:
             if now - peer["last_seen"] > HEARTBEAT_TIMEOUT:
                 self.node.membership.remove(node_id)
                 log(f"[{self.node.node_id}] {node_id} ({peer['role']}) missed heartbeats, removed")
-                for callback in self._dead_callbacks:
-                    try:
-                        callback(node_id, peer["role"])
-                    except Exception as e:
-                        log(f"[{self.node.node_id}] error in peer-dead callback: {e}")
+                self._peer_gone(node_id, peer["role"])
+
+    def handle_leave(self, msg: dict, addr) -> None:
+        sender = msg["sender"]
+        peer = self.node.membership.get(sender)
+        self.node.membership.mark_left(sender)
+        if peer is None:
+            return                                    # already removed (second copy of LEAVE)
+        log(f"[{self.node.node_id}] {sender} ({peer['role']}) left")
+        self._peer_gone(sender, peer["role"])
+
+    def _peer_gone(self, node_id: str, role: str) -> None:
+        for callback in self._dead_callbacks:
+            try:
+                callback(node_id, role)
+            except Exception as e:
+                log(f"[{self.node.node_id}] error in peer-dead callback: {e}")
 
     def handle_heartbeat(self, msg: dict, addr) -> None:
         sender = msg["sender"]

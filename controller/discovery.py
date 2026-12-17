@@ -147,9 +147,9 @@ class Discovery:
             # Second-hand entries are only added, never refreshed: the sender may still list
             # a node that already crashed, and refreshing would keep it alive here.
             if m.get(p["id"]) is None and p["id"] != self.node.node_id:
-                m.add_or_update(p["id"], p["addr"], p["role"])
-                log(f"[{self.node.node_id}] learned about {p['id']} ({p['role']}) from {me['id']}")
-                self._notify_new(p["id"], p["role"])
+                if m.add_or_update(p["id"], p["addr"], p["role"], heard=False):
+                    log(f"[{self.node.node_id}] learned about {p['id']} ({p['role']}) from {me['id']}")
+                    self._notify_new(p["id"], p["role"])
         if msg.get("term", 0) > m.term:
             m.term = msg["term"]          # so a restarted node never starts with an old term
         if msg.get("leader") and m.leader_id is None:

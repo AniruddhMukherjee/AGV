@@ -100,6 +100,12 @@ class Node:
             threading.Thread(target=self._listen, args=(sock,), daemon=True).start()
 
     def stop(self) -> None:
+        """Say LEAVE to every peer (twice: UDP may drop one), then close the sockets."""
+        leave = self.make(messages.LEAVE, role=self.role)
+        peers = [p["addr"] for p in self.membership.peers().values()]
+        for _ in range(2):
+            for addr in peers:
+                self.send(leave, addr)
         self.running.clear()
         for sock in (self.unicast, self.discovery_sock):
             sock.close()

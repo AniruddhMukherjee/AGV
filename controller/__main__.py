@@ -8,7 +8,7 @@ import time
 import uuid
 
 from common.ids import from_arg
-from common.log import log
+from common.log import log, stop_on_sigterm
 from common.net import broadcast_addresses
 from controller.discovery import Discovery
 from controller.election import Election
@@ -27,6 +27,7 @@ def main():
                         help="testing: fraction of SEQ messages the leader drops on purpose, e.g. 0.3")
     args = parser.parse_args()
 
+    stop_on_sigterm()
     node = Node(from_arg("C", args.id), role="controller")
     discovery = Discovery(node)
     heartbeat = Heartbeat(node)

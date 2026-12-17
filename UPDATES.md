@@ -5,6 +5,25 @@ For what the project is and how to run it, see [README.md](README.md).
 
 ---
 
+## 2026-12-18: `LEAVE` on shutdown (fixes the quick-restart issue)
+
+Fixes the known issue from the entry below: a controller restarted within ~1.5 s was counted next to its new ID, so the majority rose from 2 to 3 for good.
+
+- **New message `LEAVE`:** on Ctrl+C (and on SIGTERM, the normal Linux stop) a node sends `LEAVE` to every peer, twice because UDP can drop one, then exits. AGVs do the same towards the controllers.
+- **Receivers** (`heartbeat.py`) treat `LEAVE` exactly like a heartbeat timeout, only at once: remove the node, log `... left`, and run the same reactions (a new election if it was the leader).
+- **Left IDs are remembered** (`membership.py`): a late heartbeat or a second-hand `PEER_LIST` can't bring a node back that said `LEAVE`. Safe because automatic IDs are random and never reused.
+- **Group size counts only recently heard controllers** (`multicast.py`): the "largest group seen" now counts controllers heard within 1.5 heartbeat intervals, not everything still in the member list. Second-hand `PEER_LIST` entries count only once their own heartbeat arrives (`discovery.py`), so a newcomer doesn't count a node that just crashed.
+- **Side benefit:** stopping the leader with Ctrl+C now gives a new leader in about 1 s instead of 3–4 s.
+- **Remaining window, documented:** a real crash (killed process, closed window) followed by a restart within ~1.5 s can still be counted twice. Restarting a crashed process that fast by hand is unrealistic; Ctrl+C restarts are fully covered.
+  - Two quick restarts of a follower in a row (0.4 s each): the others print `... (controller) left` at once, commits stay at `majority 2`, an AGV is granted afterwards.
+  - Graceful stop of the leader: new leader after 1.0 s.
+  - Real crash (`kill -9`) of the leader and restart after 5 s: new leader, AGV granted, majority 2.
+  - Regression: multicast with `--drop 0.4` plus 4 random AGVs for 25 s, no errors, identical logs on all controllers, empty table at the end; grid unit tests pass.
+- **Test tooling note:** background processes started from a shell script ignore SIGINT, so a scripted "Ctrl+C" (`kill -INT`) never arrived and the old controllers kept running. Use `kill -TERM` in scripts; SIGTERM now means a clean stop.
+- **Tested on Windows:** a follower restarted twice in a row (C-e303 -> C-c0fa -> C-5ac0); others printed `... left` at once, member list never grew past 3, AGV granted with `majority 2`. AGV Ctrl+C -> `A-... (agv) left` at once. Ctrl+C on the leader -> `left`, new leader (term 2) re-confirmed #1..#6 with majority 2. Last controller alone -> `no majority (1 of 2 needed)`.
+
+---
+
 ## 2026-12-17: Automatic IDs, `server.py`
 
 Nodes are now started without an ID: `python server.py` (or `python -m controller`) on each machine, `python -m agv --start ... --route ...` for AGVs. Lecture 06 (slide 9) calls hand-given integer IDs naive and recommends UUIDs or IP:port.

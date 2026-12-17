@@ -63,6 +63,13 @@ class Link:
         return bool(self.controllers())
 
     def stop(self) -> None:
+        """Say LEAVE to every known controller (twice: UDP may drop one), then close."""
+        leave = self._make(messages.LEAVE, role="agv")
+        with self._lock:
+            addrs = [info["addr"] for info in self._controllers.values()]
+        for _ in range(2):
+            for addr in addrs:
+                self._send(leave, addr)
         self.running.clear()
         try:
             self.sock.close()

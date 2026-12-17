@@ -23,7 +23,7 @@ from agv import grid
 from agv.link import Link
 from agv.vehicle import StartZoneTaken, Vehicle
 from common.ids import from_arg
-from common.log import log
+from common.log import log, stop_on_sigterm
 from common.settings import AGV_BACKOFF_MAX, GRID_COLS, GRID_ROWS
 
 
@@ -38,6 +38,7 @@ def main() -> None:
     parser.add_argument("--trips", type=int, help="with --random: stop after this many trips")
     args = parser.parse_args()
 
+    stop_on_sigterm()
     agv_id = from_arg("A", args.id)
     rng = random.Random(args.seed)
     try:

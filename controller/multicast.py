@@ -45,7 +45,7 @@ import time
 
 from common.log import log
 from common import messages
-from common.settings import MIN_CONTROLLERS, NACK_RETRY, SYNC_INTERVAL
+from common.settings import HEARTBEAT_INTERVAL, MIN_CONTROLLERS, NACK_RETRY, SYNC_INTERVAL
 
 
 class Multicast:
@@ -101,9 +101,17 @@ class Multicast:
     def _controllers(self) -> dict:
         return self.node.membership.peers(role="controller")
 
+    def _fresh_controllers(self) -> int:
+        """Controllers heard from in the last 1.5 heartbeat intervals, including me.
+        The peak only counts these: a node that has just died (or was restarted under a new ID)
+        stops counting after ~1.5 s instead of staying in the member list until the timeout."""
+        now = time.time()
+        fresh = [p for p in self._controllers().values() if now - p["last_seen"] <= 1.5 * HEARTBEAT_INTERVAL]
+        return len(fresh) + 1
+
     def majority(self) -> int:
         with self._lock:
-            self._peak_controllers = max(self._peak_controllers, len(self._controllers()) + 1)
+            self._peak_controllers = max(self._peak_controllers, self._fresh_controllers())
             size = max(MIN_CONTROLLERS, self._peak_controllers)
         return size // 2 + 1
 
@@ -197,7 +205,7 @@ class Multicast:
         while self.node.running.is_set():
             time.sleep(SYNC_INTERVAL)
             with self._lock:
-                self._peak_controllers = max(self._peak_controllers, len(self._controllers()) + 1)
+                self._peak_controllers = max(self._peak_controllers, self._fresh_controllers())
             leader = self._is_leader()
             if leader and not was_leader:
                 with self._lock:
