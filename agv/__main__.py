@@ -91,7 +91,10 @@ def main() -> None:
         sys.exit(1)
     except KeyboardInterrupt:
         log(f"[{agv_id}] stopping")
-        vehicle.shutdown()
+        try:
+            vehicle.shutdown()
+        except KeyboardInterrupt:
+            log(f"[{agv_id}] stopped without releasing; controllers will free my zones once my heartbeats stop")
         link.stop()
 
 

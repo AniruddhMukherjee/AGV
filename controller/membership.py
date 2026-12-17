@@ -16,7 +16,8 @@ class Membership:
         self.leader_id = None
         self.term = 0                    # increases with every new leader; stale leaders have a lower term
         self._peers = {}                 # node_id -> {"addr": (ip, port), "role": str, "last_seen": float}
-        self._left = set()               # IDs that said LEAVE: never re-added (IDs are random, not reused)
+        self._left = set()               # IDs that said LEAVE: stale heartbeats / PEER_LIST entries are
+                                         # ignored; a fresh HELLO (new process, same ID) clears this
         self._lock = threading.Lock()
 
     def add_or_update(self, node_id: str, addr, role: str, heard: bool = True) -> bool:
@@ -49,6 +50,12 @@ class Membership:
     def has_left(self, node_id: str) -> bool:
         with self._lock:
             return node_id in self._left
+
+    def rejoined(self, node_id: str) -> None:
+        """A HELLO from an ID that left: a new process with that ID (e.g. the same --id
+        started again). Accept it again; only stale messages of the old process are blocked."""
+        with self._lock:
+            self._left.discard(node_id)
 
     def remove(self, node_id: str) -> None:
         with self._lock:

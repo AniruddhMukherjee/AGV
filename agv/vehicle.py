@@ -127,6 +127,9 @@ class Vehicle:
             zones.append(self._releasing)
         while not self._releases.empty():
             zones.append(self._releases.get_nowait())
+        if not self.link.controllers():
+            self.say(f"no controller reachable; they will free {zones} once my heartbeats stop")
+            return
         reply = self.link.request(messages.RELEASE, zones, Link.new_request_id())
         self.say(f"released {zones} and left" if reply else
                  f"could not release {zones} (no answer); controllers will free them when my heartbeats stop")

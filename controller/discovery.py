@@ -77,6 +77,8 @@ class Discovery:
         if sender == self.node.node_id:
             self._check_id_clash(msg, addr)
             return
+        if self.node.membership.has_left(sender):
+            self.node.membership.rejoined(sender)     # HELLO = a new process: accept it again
         # Use the IP the sender advertises, not the packet's source IP: a laptop with several
         # adapters (e.g. Windows Mobile Hotspot, 192.168.137.1) sends the same HELLO out of each,
         # with different source IPs, which made the address flip back and forth.

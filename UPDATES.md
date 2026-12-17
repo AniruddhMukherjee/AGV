@@ -11,7 +11,13 @@ While explaining how the random IDs are made, a gap showed up: the duplicate-ID 
 
 - **Longer AGV IDs** (`common/ids.py`): AGVs now get 6 hex digits (`A-07c6a9`, 16.7 million IDs); controllers keep 4 (`C-3f9a`), since there are only a few and they have their own clash check. IDs come from `uuid.uuid4()`, i.e. random bits from the operating system's secure random source.
 - **Clash detection for AGVs** (`discovery.py`, `heartbeat.py`, `agv/link.py`): AGVs send `HELLO` only at startup. A controller that gets a `HELLO` with a known AGV ID from another address, while the first AGV is still alive, sends `ID_TAKEN` to the newcomer, ignores the newcomer's heartbeats and keeps the original's address. The newcomer's link prints a message and exits; starting it again gives it a new ID.
-- **Tested (Linux):** two AGVs started with `--id A9`: all three controllers sent `ID_TAKEN` to the second, which exited with code 1; the first kept Z1-1 and released it cleanly at the end. A normal AGV got `A-20a43c` and worked as before; logs identical on all controllers. **Windows test pending.**
+- **Tested (Linux):** two AGVs started with `--id A9`: all three controllers sent `ID_TAKEN` to the second, which exited with code 1; the first kept Z1-1 and released it cleanly at the end. A normal AGV got `A-20a43c` and worked as before; logs identical on all controllers.
+- **Tested on Windows:** the clash was detected (`another AGV already uses the ID A9 ... Exiting.`). Continuing the test found a **bug from the `LEAVE` change**: after the first A9 left, a new A9 (same `--id`) was never accepted as a member, because left IDs were blocked for good. It got no heartbeats (`no live controller known`), and the leader freed its zones while it was still parked (`A9 is gone, releasing its zones`, #7), a safety bug. Ctrl+C then retried the release for 10 s, and a second Ctrl+C gave a traceback.
+- **Fixes:**
+  - `membership.py` / `discovery.py`: a left ID only blocks stale messages (late heartbeats, second-hand `PEER_LIST`). A fresh `HELLO` means a new process and clears the block.
+  - `vehicle.py` / `agv/__main__.py`: on Ctrl+C with no reachable controller, the AGV says the controllers will free its zones and exits at once; a second Ctrl+C no longer gives a traceback.
+- **Retested (Linux), the exact Windows sequence:** A9 parks, second A9 rejected, first A9 stopped, A9 started again: accepted (one `discovered` per controller), kept Z4-1 while parked, no `RELEASE_ALL`, released cleanly. AGV stopped after all controllers were killed: clean message, no traceback.
+- **Retested on Windows:** same sequence: second A9 rejected (`ID_TAKEN`); after the first left, A9 started again was accepted (one `discovered` per controller), drove Z4-4 -> Z4-1, kept Z4-1 while parked, no `RELEASE_ALL`, released cleanly; logs #1–#8 identical on all controllers.
 
 ---
 
@@ -25,6 +31,7 @@ Fixes the known issue from the entry below: a controller restarted within ~1.5 s
 - **Group size counts only recently heard controllers** (`multicast.py`): the "largest group seen" now counts controllers heard within 1.5 heartbeat intervals, not everything still in the member list. Second-hand `PEER_LIST` entries count only once their own heartbeat arrives (`discovery.py`), so a newcomer doesn't count a node that just crashed.
 - **Side benefit:** stopping the leader with Ctrl+C now gives a new leader in about 1 s instead of 3–4 s.
 - **Remaining window, documented:** a real crash (killed process, closed window) followed by a restart within ~1.5 s can still be counted twice. Restarting a crashed process that fast by hand is unrealistic; Ctrl+C restarts are fully covered.
+- **Tested (Linux):**
   - Two quick restarts of a follower in a row (0.4 s each): the others print `... (controller) left` at once, commits stay at `majority 2`, an AGV is granted afterwards.
   - Graceful stop of the leader: new leader after 1.0 s.
   - Real crash (`kill -9`) of the leader and restart after 5 s: new leader, AGV granted, majority 2.
