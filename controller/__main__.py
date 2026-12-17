@@ -1,10 +1,13 @@
-"""Start one controller:   python -m controller --id 1"""
+"""Start one controller:   python -m controller   (or: python server.py)
+
+The controller picks its own ID (e.g. C-3f9a). --id is only for testing."""
 
 import argparse
 import threading
 import time
 import uuid
 
+from common.ids import from_arg
 from common.log import log
 from common.net import broadcast_addresses
 from controller.discovery import Discovery
@@ -17,14 +20,14 @@ from controller.state import State
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--id", required=True, help="controller number, e.g. 1")
+    parser.add_argument("--id", help="testing only: fixed ID, e.g. 1 -> C1 (default: automatic)")
     parser.add_argument("--test-multicast", action="store_true",
                         help="testing: submit a numbered test command every 3 s")
     parser.add_argument("--drop", type=float, default=0.0,
                         help="testing: fraction of SEQ messages the leader drops on purpose, e.g. 0.3")
     args = parser.parse_args()
 
-    node = Node(f"C{args.id}", role="controller")
+    node = Node(from_arg("C", args.id), role="controller")
     discovery = Discovery(node)
     heartbeat = Heartbeat(node)
     multicast = Multicast(node, drop_rate=args.drop)

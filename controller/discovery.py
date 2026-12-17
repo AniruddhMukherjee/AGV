@@ -34,7 +34,8 @@ import time
 from common.log import log
 from common import messages
 from common.net import local_ip
-from common.settings import HELLO_INTERVAL, HELLO_STARTUP_GAP, HELLO_STARTUP_REPEATS
+from common.settings import (HEARTBEAT_INTERVAL, HELLO_INTERVAL, HELLO_STARTUP_GAP,
+                             HELLO_STARTUP_REPEATS)
 
 
 class Discovery:
@@ -85,6 +86,8 @@ class Discovery:
             self.node.membership.touch(sender)        # just a re-announcement: no reply needed
             return
 
+        if known is None:
+            self._drop_replaced(sender, msg["role"], peer_addr[0])
         self.node.membership.add_or_update(sender, peer_addr, msg["role"])
         if known is None:
             log(f"[{self.node.node_id}] discovered {sender} ({msg['role']}) at {peer_addr}")
@@ -103,6 +106,22 @@ class Discovery:
         )
         self.node.send(reply, peer_addr)
 
+    # --- restarts ---------------------------------------------------------------
+    def _drop_replaced(self, new_id: str, role: str, ip: str) -> None:
+        """A restarted node comes back with a NEW automatic ID. Until the heartbeat timeout
+        removes the old ID, both would count as members (e.g. 4 controllers instead of 3),
+        which would raise the majority for good. So: if a new node appears from the same IP
+        as a node of the same role that has already gone silent, treat it as a restart and
+        drop the old entry now. Nodes that are still sending heartbeats are never dropped,
+        so several controllers on one machine (testing) are not affected."""
+        silent_for = 1.5 * HEARTBEAT_INTERVAL
+        now = time.time()
+        for old_id, p in self.node.membership.peers(role).items():
+            if p["addr"][0] == ip and now - p["last_seen"] > silent_for:
+                self.node.membership.remove(old_id)
+                log(f"[{self.node.node_id}] {new_id} at {ip} looks like a restart of silent {old_id}, "
+                    f"dropping {old_id}")
+
     # --- duplicate IDs ---------------------------------------------------------
     def _check_id_clash(self, msg: dict, addr) -> None:
         their_addr = (msg.get("ip") or addr[0], msg["port"])
@@ -114,7 +133,7 @@ class Discovery:
     def handle_id_taken(self, msg: dict, addr) -> None:
         if self.node.uptime() < msg["uptime"]:
             log(f"[{self.node.node_id}] ID {self.node.node_id} is already taken by a node at {addr[0]} "
-                f"that started earlier. Restart this one with a different --id. Exiting.")
+                f"that started earlier. Start this one again (it gets a new ID). Exiting.")
             os._exit(1)
         # we are the older one: the other process gets our ID_TAKEN and exits
 

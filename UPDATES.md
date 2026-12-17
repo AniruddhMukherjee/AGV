@@ -5,6 +5,20 @@ For what the project is and how to run it, see [README.md](README.md).
 
 ---
 
+## 2026-12-17: Automatic IDs, `server.py`
+
+Nodes are now started without an ID: `python server.py` (or `python -m controller`) on each machine, `python -m agv --start ... --route ...` for AGVs. Lecture 06 (slide 9) calls hand-given integer IDs naive and recommends UUIDs or IP:port.
+
+- **`common/ids.py`:** each process makes a short random ID from a UUID: `C-3f9a` (controller), `A-b71c` (AGV). `--id` is still accepted for testing (`--id 1` -> `C1`).
+- **`server.py`** in the repo root: same as `python -m controller`.
+- **Election:** rank = (last applied sequence number, node ID). With equal logs the ID breaks the tie in string order, so the winner is arbitrary but identical on every node (previously the number after "C").
+- **Restart rule** (`discovery.py`): a restarted node returns with a new ID. Until the heartbeat timeout, the old ID would still count, e.g. 4 controllers instead of 3, which would raise the majority from 2 to 3 for good. Now a new node from the same IP as a silent node (no heartbeat for 1.5 s) of the same role replaces it immediately. Nodes still sending heartbeats are never dropped, so several controllers on one machine are fine. (Only works if the old node has already been silent for 1.5 s; see the known issue below.)
+- **Duplicate IDs:** the `ID_TAKEN` check stays; with random IDs it covers the rare clash (start the younger process again for a new ID).
+- **Tested (Linux, 3 controllers, 4 AGVs):** automatic IDs everywhere; scripted conflict with re-routing; leader killed (new leader, term 2); a follower restarted within 1.6 s was recognised as a restart, the majority stayed 2 and a new AGV was granted. Grid unit tests still pass.
+- **Tested on Windows:** automatic IDs, election and the scripted AGV conflict work. **Known issue found:** a controller restarted within ~1.5 s is still counted next to its new ID, so the group briefly sees 4 controllers and the majority rises to 3 for good (seen as `committed #N (majority 3)`, then `lost the majority (2 of 3 needed)` when one controller stopped). Fix next: a `LEAVE` message on Ctrl+C, and counting only recently heard controllers.
+
+---
+
 ## 2026-12-17: FIFO per AGV (from lecture 07)
 
 Lecture 07 (reliable ordered multicast), slide 42, asks: if one client sends two updates, does **total** ordering guarantee the replicas apply them in the client's order? No. Total order only means every replica applies the same order. We had exactly this case.

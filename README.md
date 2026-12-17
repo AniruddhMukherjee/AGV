@@ -44,38 +44,36 @@ Each file is short and has a comment at the top explaining what it does.
 | 12 | `agv/vehicle.py` | the robot: reserve the whole route, drive, release behind, re-route on repeated `DENY` |
 
 ### 4. Run it and check each finished part
-Open 3 terminals in the repo root. Always use `python -m controller`, never `python controller/__main__.py`.
+Open 3 terminals in the repo root. No IDs or addresses are needed: every node picks its own ID (e.g. `C-3f9a`) and finds the others by broadcast.
 
 **Discovery**
 ```
-python -m controller --id 1
-python -m controller --id 2      # second terminal
-python -m controller --id 3      # third terminal
+python server.py      # first terminal  (same as: python -m controller)
+python server.py      # second terminal
+python server.py      # third terminal
 ```
-Expected within ~5 s in every terminal: `members: ['C1', 'C2', 'C3']` (own ID first). You will see lines like `discovered C2` and `learned about C1 from C2`.
+Expected within ~5 s in every terminal: three members, own ID first, e.g. `members: ['C-f4b6', 'C-873d', 'C-a123']`. You will see lines like `discovered C-873d` and `learned about C-a123 from C-873d`.
 
 **Election**
-About 2 s after startup every terminal shows `leader: C3 (term 1)` (term 2 is also fine if two elections overlapped).
+About 2 s after startup every terminal shows the same leader, e.g. `leader: C-f4b6 (term 1)`. With equal logs the tie is broken by the ID, so which node wins is arbitrary but the same everywhere.
 
 **Heartbeat + leader failover**
-Press Ctrl+C in the C3 terminal. Within ~3–4 s:
-- C1 and C2 print `C3 (controller) missed heartbeats, removed` and `leader C3 is gone`
-- C2 prints `I am the leader (term N)`, C1 prints `new leader: C2`
+Press Ctrl+C in the leader's terminal. Within ~3–4 s the other two print `... missed heartbeats, removed` and `leader ... is gone`, then one prints `I am the leader (term 2)` and the other `new leader: ...`.
 
 **Rejoin**
-Start `--id 3` again. It rejoins, wins the election (highest ID), and C1/C2 print `new leader: C3` with a higher term.
+Start `python server.py` again. It comes back with a new ID, catches up the log, and may take over leadership if it ranks higher.
 
 **Follower crash**
-Kill C2 while C3 is leader. C2 is removed; the leader does not change.
+Kill a follower. It is removed; the leader does not change.
 
 **AGV client (scripted conflict)**
 With the three controllers running, open three more terminals:
 ```
-python -m agv --id A2 --start Z1-3 --route Z1-3      # parks on Z1-3
-python -m agv --id A1 --start Z1-1 --route Z1-4      # start these two right after each other
-python -m agv --id A3 --start Z4-2 --route Z1-2
+python -m agv --start Z1-3 --route Z1-3      # parks on Z1-3
+python -m agv --start Z1-1 --route Z1-4      # start these two right after each other
+python -m agv --start Z4-2 --route Z1-2
 ```
-Expected: A3 drives up column 2. A1 is `DENIED (Z1-3 by A2)`, then prints `re-routing via ...` and drives around. Every controller's status line ends with `zones: A1:Z1-4, A2:Z1-3, A3:Z1-2`. Ctrl+C on an AGV prints `released [...] and left`.
+Expected: the third AGV drives up column 2. The second one is `DENIED (Z1-3 by A-...)`, then prints `re-routing via ...` and drives around. Every controller's status line shows the same three zones, one per AGV (Z1-3, Z1-4, Z1-2). Ctrl+C on an AGV prints `released [...] and left`.
 
 If a node never sees the others, check the *Windows notes* section below (firewall, VPN, Wi-Fi).
 
@@ -121,7 +119,7 @@ Diagram: `docs/architecture.png`
 |---|---|---|
 | `HELLO` | any new node → broadcast | announce itself |
 | `PEER_LIST` | controller → new node | current members and leader |
-| `ID_TAKEN` | node → process using the same ID | duplicate `--id`; carries uptime, the younger process exits |
+| `ID_TAKEN` | node → process using the same ID | duplicate ID (random clash, or the same `--id` twice); carries uptime, the younger process exits |
 | `HEARTBEAT` | every node → every known peer | liveness (1 s interval, 3 s timeout) |
 | `ELECTION` / `ANSWER` / `COORDINATOR` | controller ↔ controller | bully election |
 | `RESERVE` / `RELEASE` | AGV → controller (followers forward to the leader) | request or free a list of zones (`zones`, `req_id`) |
@@ -165,13 +163,15 @@ Checked against our project proposal (Group03.pdf) and the practical slides (01�
 ## Layout
 ```
 AGV/
+├── server.py            python server.py = start a controller on this machine (no ID needed)
 ├── common/
+│   ├── ids.py           automatic node IDs (C-3f9a, A-b71c) from a UUID
 │   ├── messages.py      message types, make / encode / decode (JSON over UDP)
 │   ├── net.py           UDP socket helpers (broadcast, send, receive)
 │   ├── log.py           thread-safe log() so lines from different threads don't merge
 │   └── settings.py      ports, broadcast address, HELLO / heartbeat / election timing
 ├── controller/
-│   ├── __main__.py      entry point: python -m controller --id N
+│   ├── __main__.py      entry point: python -m controller (or python server.py); ID is automatic
 │   ├── node.py          sockets, listener threads, routes messages by type
 │   ├── membership.py    thread-safe peer table + leader_id + term
 │   ├── discovery.py     HELLO / PEER_LIST
@@ -180,7 +180,7 @@ AGV/
 │   ├── multicast.py     sequencer-based total order: SUBMIT / SEQ / SYNC / ACK / NACK
 │   └── state.py         replicated reservation table, GRANT / DENY, releases zones of crashed AGVs
 ├── agv/
-│   ├── __main__.py      entry point: python -m agv --id A1 --start Z1-1 --route Z1-4 (or --random --seed N)
+│   ├── __main__.py      entry point: python -m agv --start Z1-1 --route Z1-4 (or --random --seed N)
 │   ├── grid.py          warehouse geometry: zone names, neighbours, straight route, route around blocked zones
 │   ├── link.py          talking to the controllers: HELLO, heartbeats, request with retries, leader tracking
 │   └── vehicle.py       one robot: claim start zone, reserve route, drive, release behind, re-route, shutdown
@@ -206,12 +206,14 @@ AGV/
 5. **Where broadcasts go.** `BROADCAST_ADDR = "auto"` sends to the subnet broadcast of this machine (e.g. `192.168.29.255`, from its IP and `SUBNET_PREFIX`) and to `255.255.255.255` as a fallback. The subnet address leaves through the right adapter even with a VPN or virtual adapters. Each node prints the addresses it uses at startup.
 
 ### Election (bully)
-- Rank = (last applied sequence number, node number); higher wins. Until multicast exists the sequence number is 0, so the highest node number wins.
+- Rank = (last applied sequence number, node ID); higher wins. With equal logs the ID breaks the tie (string order), so the winner is arbitrary but the same on every node.
 - Triggers: 2 s after startup, when heartbeat reports the leader dead, when a lower node sends `ELECTION`, or when a lower node claims to be leader.
 - The node sends `ELECTION` to all controllers. Higher-ranked nodes reply `ANSWER` and run their own election. No `ANSWER` within 1 s: it becomes leader and sends `COORDINATOR`. `ANSWER` but no `COORDINATOR` within 3 s: it retries.
 - Every new leader increments the term. A `COORDINATOR` with an older term is ignored, and the current leader answers it with its own `COORDINATOR` so the old leader learns. `PEER_LIST` carries the term, so a restarted node never starts from an old one.
 - **Majority rule:** a node only becomes leader if it can reach a majority of controllers (itself included; majority = more than half of the most controllers seen, at least 3). Every second the node checks: a leader without a majority steps down; a node without a leader starts an election once a majority is reachable again. A leader that receives `SEQ`, `SYNC` or `COORDINATOR` from a newer term also steps down. So a lone first controller waits for a second one, and after a split only the bigger side has a leader.
-- **Duplicate IDs:** IDs are given by hand (`--id`). A node that hears a `HELLO` with its own ID from another IP:port sends `ID_TAKEN` with its uptime; the younger process exits.
+- **Automatic IDs:** every process makes its own short random ID from a UUID (`common/ids.py`): `C-3f9a` for controllers, `A-b71c` for AGVs. Lecture 06 recommends UUIDs over hand-given numbers. `--id` still exists for testing.
+- **Duplicate IDs:** a node that hears a `HELLO` with its own ID from another IP:port sends `ID_TAKEN` with its uptime; the younger process exits (start it again for a new ID).
+- **Restarts:** a restarted node comes back with a new ID. So that the old ID doesn't count as a member until its heartbeat timeout (that would raise the majority for good), a new node from the same IP as a silent node of the same role replaces it at once: `... looks like a restart of silent ..., dropping ...`.
 
 ### Ordered multicast
 1. Any controller can submit a command; followers forward it to the leader (`SUBMIT`).
@@ -285,19 +287,18 @@ Once several people are coding at the same time, switch to one branch per person
 - Standard library only, no middleware
 
 ## Running
-From the repo root, one terminal per controller:
+From the repo root, one terminal (or machine) per controller:
 ```
-python -m controller --id 1
-python -m controller --id 2
-python -m controller --id 3
+python server.py          # same as: python -m controller
 ```
+No ID or address needed. `--id 1` (-> `C1`) still works for testing.
 Each node prints its member list, leader, term and log position every 5 seconds.
 
 AGV client, from the repo root while controllers run (zones are `Z<row>-<col>`, default grid 4x4):
 ```
-python -m agv --id A1 --start Z1-1 --route Z1-4,Z4-4      # visit targets in order, then park
-python -m agv --id A2 --random --seed 2                   # random start and targets, forever
-python -m agv --id A3 --start Z4-1 --random --seed 3 --trips 5
+python -m agv --start Z1-1 --route Z1-4,Z4-4      # visit targets in order, then park
+python -m agv --random --seed 2                   # random start and targets, forever
+python -m agv --start Z4-1 --random --seed 3 --trips 5
 ```
 Same seed, same targets (repeatable runs). Ctrl+C leaves cleanly.
 
@@ -315,7 +316,7 @@ Testing flags:
 - `--drop 0.3`: when this node is leader, it drops 30 % of `SEQ` messages on purpose, to show `NACK` repair. Always use `python -m controller`; running `controller/__main__.py` directly breaks the `common` imports.
 
 ### Linux notes
-- Use `python3 -m controller --id N`. Add `2>&1 | tee cN.log` to keep a log file.
+- Use `python3 server.py`. Add `2>&1 | tee c.log` to keep a log file.
 - VirtualBox: use a **Bridged Adapter** (or a NAT Network), one adapter per VM, and give cloned VMs new MAC addresses. Plain "NAT" gives every VM the same address and broadcasts don't reach the others.
 - Kali's netcat listens with `nc -u -l -p 50000` (needs `-p`).
 
@@ -357,6 +358,8 @@ Testing flags:
 | Leader cut off from both followers (followers frozen) | leader steps down: `lost the majority (1 of 2 needed)` |
 | Leader frozen, then resumed | the other two elect a new leader (term 2) and serve AGVs; the old leader wakes up, is told about term 2, follows and catches up. One leader throughout, identical tables |
 | Second process started with an existing `--id` | the younger one exits within ~1 s (`ID_TAKEN`) |
+| Automatic IDs: 3× `python server.py`, 3 AGVs without `--id` | IDs like `C-f4b6`, `A-f744`; election, scripted conflict and re-routing work as before |
+| Leader killed, then a follower restarted within 1.6 s (new ID) | `... looks like a restart of silent C-873d, dropping C-873d`; majority stays 2, a new AGV is granted (#19) |
 | `agv/grid.py` unit tests | 9 tests pass (names, neighbours, routes, routing around blocks, seeded randomness) |
 | AGV link against 3 controllers | `GRANT`, conflicting request `DENY`; leader killed -> `RELEASE` via the next controller, new leader learned from the reply; controller started later learned from its heartbeats; only one controller left -> no answer after 5 tries |
 | Scripted conflict (Windows): A2 parked on Z1-3, A3 crossing column 2, A1 from Z1-1 to Z1-4 | A1 denied, re-routed via row 2, denied again (A3 still there), re-routed via row 3 and granted 7 zones; every zone released after leaving; entries #1–#24 identical on all three controllers |

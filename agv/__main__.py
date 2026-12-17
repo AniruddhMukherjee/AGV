@@ -1,15 +1,17 @@
 """Run one AGV.
 
 Scripted (for planned demo scenarios): visit the targets in order, then park.
-    python -m agv --id A1 --start Z1-1 --route Z1-4,Z4-4
+    python -m agv --start Z1-1 --route Z1-4,Z4-4
 
 Random (for load runs; the same seed gives the same targets):
-    python -m agv --id A2 --random --seed 42            # random start and targets, forever
-    python -m agv --id A2 --start Z4-1 --random --seed 7 --trips 5
+    python -m agv --random --seed 42            # random start and targets, forever
+    python -m agv --start Z4-1 --random --seed 7 --trips 5
 
 After the last target the AGV stays parked (it still holds the zone it stands on).
 Ctrl+C: release the zones and leave cleanly. Closing the window instead = a crash:
 the controllers free the zones once its heartbeats stop.
+
+The AGV picks its own ID (e.g. A-b71c). --id is only for testing.
 """
 
 import argparse
@@ -20,13 +22,14 @@ import time
 from agv import grid
 from agv.link import Link
 from agv.vehicle import StartZoneTaken, Vehicle
+from common.ids import from_arg
 from common.log import log
 from common.settings import AGV_BACKOFF_MAX, GRID_COLS, GRID_ROWS
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Simulated AGV")
-    parser.add_argument("--id", required=True, help="AGV id, e.g. A1 (or just 1)")
+    parser.add_argument("--id", help="testing only: fixed ID, e.g. 1 -> A1 (default: automatic)")
     parser.add_argument("--start", help="start zone, e.g. Z1-1 (random if omitted with --random)")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--route", help="comma-separated targets, e.g. Z1-4,Z4-4")
@@ -35,7 +38,7 @@ def main() -> None:
     parser.add_argument("--trips", type=int, help="with --random: stop after this many trips")
     args = parser.parse_args()
 
-    agv_id = args.id if args.id.upper().startswith("A") else f"A{args.id}"
+    agv_id = from_arg("A", args.id)
     rng = random.Random(args.seed)
     try:
         start = args.start or (grid.random_zone(rng) if args.random else None)

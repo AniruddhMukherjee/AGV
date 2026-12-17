@@ -12,7 +12,7 @@ What goes here:
 
 """Bully leader election.
 
-Rank of a node = (last applied sequence number, node number). Higher rank wins,
+Rank of a node = (last applied sequence number, node ID). Higher rank wins,
 so the node with the most up-to-date log becomes leader; the node number breaks ties.
 Until multicast exists, every sequence number is 0, so the highest node number wins.
 
@@ -49,8 +49,6 @@ from common import messages
 from common.settings import ANSWER_TIMEOUT, COORDINATOR_TIMEOUT, HEARTBEAT_INTERVAL, STARTUP_WAIT
 
 
-def node_number(node_id: str) -> int:
-    return int(node_id[1:])              # "C3" -> 3
 
 
 class Election:
@@ -75,7 +73,7 @@ class Election:
 
     # --- helpers ---------------------------------------------------------
     def my_rank(self) -> tuple:
-        return (self.last_seq(), node_number(self.node.node_id))
+        return (self.last_seq(), self.node.node_id)   # ID breaks ties: any fixed order works
 
     @staticmethod
     def rank_of(msg: dict) -> tuple:
