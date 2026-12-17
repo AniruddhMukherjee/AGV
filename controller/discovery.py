@@ -85,6 +85,8 @@ class Discovery:
         if known is not None and known["addr"] == peer_addr:
             self.node.membership.touch(sender)        # just a re-announcement: no reply needed
             return
+        if known is not None and self._agv_id_clash(sender, known, msg["role"], peer_addr):
+            return
 
         if known is None:
             self._drop_replaced(sender, msg["role"], peer_addr[0])
@@ -123,6 +125,22 @@ class Discovery:
                     f"dropping {old_id}")
 
     # --- duplicate IDs ---------------------------------------------------------
+    def _agv_id_clash(self, sender: str, known: dict, role: str, peer_addr) -> bool:
+        """Two AGVs with the same ID would share one set of reservations (an AGV never
+        conflicts with itself), so one could be granted a zone the other holds.
+        AGVs announce HELLO only at startup, so a HELLO with a known AGV ID from another
+        address, while the first one is still alive, comes from a newer process: tell it
+        ID_TAKEN and keep the original's address. (A restarted AGV has a new random ID, so
+        this is never a restart.)"""
+        if role != "agv" or known["role"] != "agv":
+            return False
+        if time.time() - known["last_seen"] > 1.5 * HEARTBEAT_INTERVAL:
+            return False                              # the old one is gone: treat as a move
+        log(f"[{self.node.node_id}] AGV ID {sender} is already used by the AGV at {known['addr']}; "
+            f"telling the new one at {peer_addr} (ID_TAKEN)")
+        self.node.send(self.node.make(messages.ID_TAKEN, uptime=float("inf"), clash=sender), peer_addr)
+        return True
+
     def _check_id_clash(self, msg: dict, addr) -> None:
         their_addr = (msg.get("ip") or addr[0], msg["port"])
         if their_addr == (local_ip(), self.node.port):

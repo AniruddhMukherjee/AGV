@@ -120,7 +120,7 @@ Diagram: `docs/architecture.png`
 | `HELLO` | any new node → broadcast | announce itself |
 | `PEER_LIST` | controller → new node | current members and leader |
 | `LEAVE` | node → all peers, on Ctrl+C / SIGTERM | "remove me now": handled like a heartbeat timeout, but at once |
-| `ID_TAKEN` | node → process using the same ID | duplicate ID (random clash, or the same `--id` twice); carries uptime, the younger process exits |
+| `ID_TAKEN` | node → process using the same ID; controller → newer AGV with a clashing ID | duplicate ID (random clash, or the same `--id` twice); the newer process exits |
 | `HEARTBEAT` | every node → every known peer | liveness (1 s interval, 3 s timeout) |
 | `ELECTION` / `ANSWER` / `COORDINATOR` | controller ↔ controller | bully election |
 | `RESERVE` / `RELEASE` | AGV → controller (followers forward to the leader) | request or free a list of zones (`zones`, `req_id`) |
@@ -212,8 +212,10 @@ AGV/
 - The node sends `ELECTION` to all controllers. Higher-ranked nodes reply `ANSWER` and run their own election. No `ANSWER` within 1 s: it becomes leader and sends `COORDINATOR`. `ANSWER` but no `COORDINATOR` within 3 s: it retries.
 - Every new leader increments the term. A `COORDINATOR` with an older term is ignored, and the current leader answers it with its own `COORDINATOR` so the old leader learns. `PEER_LIST` carries the term, so a restarted node never starts from an old one.
 - **Majority rule:** a node only becomes leader if it can reach a majority of controllers (itself included; majority = more than half of the most controllers seen, at least 3). Every second the node checks: a leader without a majority steps down; a node without a leader starts an election once a majority is reachable again. A leader that receives `SEQ`, `SYNC` or `COORDINATOR` from a newer term also steps down. So a lone first controller waits for a second one, and after a split only the bigger side has a leader.
-- **Automatic IDs:** every process makes its own short random ID from a UUID (`common/ids.py`): `C-3f9a` for controllers, `A-b71c` for AGVs. Lecture 06 recommends UUIDs over hand-given numbers. `--id` still exists for testing.
-- **Duplicate IDs:** a node that hears a `HELLO` with its own ID from another IP:port sends `ID_TAKEN` with its uptime; the younger process exits (start it again for a new ID).
+- **Automatic IDs:** every process makes its own short random ID from a UUID (`common/ids.py`, `uuid4`: random bits from the OS's secure random source): `C-3f9a` for controllers (4 hex digits), `A-07c6a9` for AGVs (6 hex digits, since there can be more of them). Lecture 06 recommends UUIDs over hand-given numbers. `--id` still exists for testing.
+- **Duplicate IDs:**
+  - Controllers: a node that hears a `HELLO` with its own ID from another IP:port sends `ID_TAKEN` with its uptime; the younger process exits.
+  - AGVs: two AGVs with the same ID would share one set of reservations (an AGV never conflicts with itself). AGVs send `HELLO` only at startup, so a controller that gets a `HELLO` with a known AGV ID from another address, while the first one is still alive, sends `ID_TAKEN` to the newcomer, ignores its heartbeats and keeps the original's address. The newcomer exits; starting it again gives a new ID.
 - **Leaving and restarts:** on Ctrl+C (or SIGTERM) a node sends `LEAVE` to all peers, which remove it at once (`... left`) and never re-add that ID. A restarted node comes back with a new ID, so without this the old ID would count as a member until its timeout and raise the majority for good. The "largest group seen" also counts only controllers heard within the last 1.5 s. As a third safety net, a new node from the same IP as a silent node of the same role replaces it (`... looks like a restart of silent ..., dropping ...`). Remaining gap: a real crash plus a restart within ~1.5 s.
 
 ### Ordered multicast
@@ -360,6 +362,7 @@ Testing flags:
 | Leader frozen, then resumed | the other two elect a new leader (term 2) and serve AGVs; the old leader wakes up, is told about term 2, follows and catches up. One leader throughout, identical tables |
 | Second process started with an existing `--id` | the younger one exits within ~1 s (`ID_TAKEN`) |
 | Automatic IDs: 3× `python server.py`, 3 AGVs without `--id` | IDs like `C-f4b6`, `A-f744`; election, scripted conflict and re-routing work as before |
+| Two AGVs started with the same ID (`--id A9`) | all controllers send `ID_TAKEN` to the second; it exits with a message; the first keeps its zone and works normally |
 | Two quick Ctrl+C restarts of a follower in a row (0.4 s each) | others print `... (controller) left` at once; commits stay at `majority 2`; AGV granted afterwards |
 | Ctrl+C on the leader | followers print `... left`; new leader after about 1 s (was 3–4 s via timeout) |
 | Leader killed, then a follower restarted within 1.6 s (new ID) | `... looks like a restart of silent C-873d, dropping C-873d`; majority stays 2, a new AGV is granted (#19) |

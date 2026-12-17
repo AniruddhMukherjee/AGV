@@ -5,6 +5,16 @@ For what the project is and how to run it, see [README.md](README.md).
 
 ---
 
+## 2026-12-18: AGV ID clashes
+
+While explaining how the random IDs are made, a gap showed up: the duplicate-ID check only covered controllers. Two AGVs with the same ID would be treated as one robot, and since an AGV never conflicts with its own reservations, one could be granted a zone the other holds.
+
+- **Longer AGV IDs** (`common/ids.py`): AGVs now get 6 hex digits (`A-07c6a9`, 16.7 million IDs); controllers keep 4 (`C-3f9a`), since there are only a few and they have their own clash check. IDs come from `uuid.uuid4()`, i.e. random bits from the operating system's secure random source.
+- **Clash detection for AGVs** (`discovery.py`, `heartbeat.py`, `agv/link.py`): AGVs send `HELLO` only at startup. A controller that gets a `HELLO` with a known AGV ID from another address, while the first AGV is still alive, sends `ID_TAKEN` to the newcomer, ignores the newcomer's heartbeats and keeps the original's address. The newcomer's link prints a message and exits; starting it again gives it a new ID.
+- **Tested (Linux):** two AGVs started with `--id A9`: all three controllers sent `ID_TAKEN` to the second, which exited with code 1; the first kept Z1-1 and released it cleanly at the end. A normal AGV got `A-20a43c` and worked as before; logs identical on all controllers. **Windows test pending.**
+
+---
+
 ## 2026-12-18: `LEAVE` on shutdown (fixes the quick-restart issue)
 
 Fixes the known issue from the entry below: a controller restarted within ~1.5 s was counted next to its new ID, so the majority rose from 2 to 3 for good.

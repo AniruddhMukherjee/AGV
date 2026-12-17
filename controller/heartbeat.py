@@ -81,6 +81,11 @@ class Heartbeat:
 
     def handle_heartbeat(self, msg: dict, addr) -> None:
         sender = msg["sender"]
+        known = self.node.membership.get(sender)
+        if (known is not None and known["role"] == "agv" and msg["role"] == "agv"
+                and known["addr"] != (msg.get("ip") or addr[0], msg["port"])
+                and time.time() - known["last_seen"] <= 1.5 * HEARTBEAT_INTERVAL):
+            return                                    # a second AGV with a clashing ID: see discovery
         # A heartbeat from someone we don't know (e.g. we removed them during a network hiccup,
         # or missed their HELLO): add them back instead of ignoring them.
         if self.node.membership.add_or_update(sender, (msg.get("ip") or addr[0], msg["port"]), msg["role"]):

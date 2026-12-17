@@ -19,6 +19,7 @@ No answer at all usually means no controller can decide right now (no majority r
 or all controllers down). The safe reaction for a vehicle is to wait, not to move.
 """
 
+import os
 import socket
 import threading
 import time
@@ -158,6 +159,10 @@ class Link:
                     self.leader = msg["leader"]
             elif kind == messages.HEARTBEAT and msg.get("role") == "controller":
                 self._add_controller(msg["sender"], (msg.get("ip") or addr[0], msg["port"]))
+            elif kind == messages.ID_TAKEN:
+                log(f"[{self.id}] another AGV already uses the ID {self.id} (told by {msg['sender']}). "
+                    f"Start this AGV again: it gets a new ID. Exiting.")
+                os._exit(1)
             elif kind in (messages.GRANT, messages.DENY):
                 self.leader = msg["sender"]          # only the leader answers
                 with self._reply_arrived:
