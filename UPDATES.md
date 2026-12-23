@@ -5,6 +5,20 @@ For what the project is and how to run it, see [README.md](README.md).
 
 ---
 
+## 2026-12-23: Cross-machine test with a real network split (3 VMs + Windows)
+
+- **Setup:** one controller per Kali VM (192.168.29.146 / .121 / .193), AGVs on the Windows laptop (192.168.29.219). All on commit `13e6bd7`.
+- **Split test script on one VM** (`sudo bash tests/split_test.sh`): passed, same as on Linux before (all `committed #6`, `zones: none`, A5 never granted).
+- **Conflict scenario across machines:** same result as on one PC: A-10dacd denied 3x (#4–#6), re-routed, granted (#7); A-9ccdf8 granted (#14). All three tables identical at #17.
+- **Real split** (`sudo ip link set eth0 down` on the leader's VM, C-d836):
+  - C-d836: `lost the majority (1 of 2 needed), stepping down`, kept its committed table (#17), did not release any AGV's zones (only a leader does).
+  - Majority side: C-783d leader of term 2, NOOP #18; a new AGV started during the split (A-ee5aba) saw only the two reachable controllers and was granted and completed its trip (#19–#23).
+- **Heal** (`ip link set eth0 up`): C-d836 rediscovered the others, followed term 2, caught up with `missing #18..#23`, AGV heartbeats `is back`. No `dropped uncommitted` (nothing was sent to the isolated leader; that case is covered by `split_test.sh`).
+- **End:** all three `log: #27 (committed #27)`, `zones: none` after the AGVs left. Later leader stop: term 3, NOOP #28; last controller alone refused to lead.
+- **Result:** every course requirement is now demonstrated across real machines: discovery, Bully election with majority, fault tolerance (crash and network split), and ordered multicast with identical replicated tables.
+
+---
+
 ## 2026-12-23: At most one leader per term
 
 - **Seen** in the Windows test of the Raft rules: at startup C-8e51 and C-b98b both declared themselves leader of term 2 (C-b98b, with an empty log, did not get C-8e51's `ANSWER` in time). C-4283 accepted one, then the other, in the same term. Nothing was committed in term 2 and term 3 settled it, but two leaders in one term could in theory both count the same follower's `ACK` (the term check can't tell them apart). Raft prevents this with "one vote per term".
