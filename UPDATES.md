@@ -5,6 +5,22 @@ For what the project is and how to run it, see [README.md](README.md).
 
 ---
 
+## 2026-12-23: At most one leader per term
+
+- **Seen** in the Windows test of the Raft rules: at startup C-8e51 and C-b98b both declared themselves leader of term 2 (C-b98b, with an empty log, did not get C-8e51's `ANSWER` in time). C-4283 accepted one, then the other, in the same term. Nothing was committed in term 2 and term 3 settled it, but two leaders in one term could in theory both count the same follower's `ACK` (the term check can't tell them apart). Raft prevents this with "one vote per term".
+- **Rule** (`election.py`): a node never switches leaders inside a term.
+  - Follower with leader X for term T hears Y claim T: keeps X, sends each claimant the other's claim (a `COORDINATOR` it sends itself, marked `relayed_from`).
+  - Lower-ranked leader hears a higher one claim its term: steps down and accepts no leader for that term any more (it reminds claimants instead).
+  - Higher-ranked leader hears a lower one claim its term: normal bully takeover, term T+1, which everyone accepts.
+- **Tested (Linux):**
+  - Fake same-term claim at a follower, ranked below the leader: follower kept C3 and told it; C3 took over with term 2.
+  - Fake same-term claim at the leader, ranked above it: C3 stepped down; the fake never acts, so C3 re-elected itself with term 3 and the followers followed.
+  - The real race didn't happen in 6 rounds of starting three controllers at once on one Linux machine (too fast); Windows/VMs may show it.
+  - Regression: `split_test.sh` passed (all `committed #6`, `zones: none`); `--drop 0.4` + 4 random AGVs + leader `kill -9` and restart: all three at `#154 (committed #154)`, applied logs identical, 24/24 trips, 0 tracebacks.
+- **Windows test:** 3 controllers + 1 AGV, leader stopped and restarted: one leader throughout, handover to term 2 with NOOP, restarted node caught up and followed, all tables identical (`#8 committed #8`, `zones: none`). The startup race didn't occur in this run.
+
+---
+
 ## 2026-12-22: Cut-off-leader gap closed (Raft's safety rules)
 
 The last known correctness gap: a leader that is cut off keeps numbering requests for up to ~3 s (until its heartbeat timeout). It applied them to its own table at once, so after the network healed its table could differ from everyone else's for good.
@@ -21,7 +37,8 @@ The last known correctness gap: a leader that is cut off keeps numbering request
   - `--drop 0.4` on the leader, 4 random AGVs, leader `kill -9` mid-run and restarted with an empty log: 62 SEQs dropped, 46 NACKs repaired them; restarted C3 caught up 193 entries, identical to C1; 33 AGV trips, no errors.
   - Frozen leader (SIGSTOP 7 s): C2 took over, conflicting request denied and re-routed, all applied logs identical after C3 resumed.
 - **For the report:** our Bully election plus sequencer now carries Raft's safety rules (apply on commit, log truncation, up-to-date rank, commit only through the current term). A committed decision is never lost or changed, and every controller's table is built from exactly the same committed entries, also across network splits.
-**Windows test (3 controllers, 3 AGVs, one PC):** NOOP per term (#1–#5, #27), C-b98b dropped an uncommitted entry on following C-8e51, followers showed `committed` lagging `log` until commit, late joiner C-6f7e caught up #1..#5, same conflict/re-route outcome as before (#8–#18), handovers term 4→5→6, last controller alone refused to lead. All tables identical, ended `zones: none`. Seen at startup: two leaders briefly in term 2 (no harm, nothing committed); next item.
+- **Windows test (3 controllers, 3 AGVs, one PC):** NOOP per term (#1–#5, #27), C-b98b dropped an uncommitted entry on following C-8e51, followers showed `committed` lagging `log` until commit, late joiner C-6f7e caught up #1..#5, same conflict/re-route outcome as before (#8–#18), handovers term 4→5→6, last controller alone refused to lead. All tables identical, ended `zones: none`. Seen at startup: two leaders briefly in term 2 (no harm, nothing committed); fixed in the next entry.
+- The split itself needs two machines or the VMs.
 
 ---
 

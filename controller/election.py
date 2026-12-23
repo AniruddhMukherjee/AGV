@@ -31,6 +31,17 @@ Steps for the node running the election:
 
 Every leader has a term. A COORDINATOR with an older term is ignored (a stale leader).
 
+At most one leader per term (Bully's version of Raft's "one vote per term"):
+  Two nodes can both declare themselves leader of the same term (seen at startup: one
+  missed the other's ANSWER). A node that already has leader X for term T and then hears
+  Y claim the same term T does not switch to Y:
+  - a follower keeps X and shows each claimant the other's claim (a COORDINATOR it sends
+    itself, with relayed_from set), so both leaders learn about the conflict;
+  - the lower-ranked leader steps down (no leader) and waits;
+  - the higher-ranked leader takes over with term T + 1 (normal bully takeover), which
+    everyone accepts because it is newer.
+  So a term never has two accepted leaders, and ACKs of one term always belong to one leader.
+
 Majority rule (at most one leader, even when the network splits):
   - A node only declares itself leader if it can reach a majority of controllers
     (itself included). Majority comes from multicast: more than half of the most
@@ -65,6 +76,8 @@ class Election:
         self._has_run = False                # set by the first election, whatever triggered it
         self._got_answer = threading.Event()
         self._got_coordinator = threading.Event()
+        self._claim = None                   # (leader, rank) of the leader we accepted for this term
+        self._contested = 0                  # a term we stepped down from: never accept a leader for it
 
         node.on(messages.ELECTION, self.handle_election)
         node.on(messages.ANSWER, self.handle_answer)
@@ -159,6 +172,7 @@ class Election:
         self._waiting_logged = False
         m.term += 1
         m.leader_id = self.node.node_id
+        self._claim = (self.node.node_id, list(self.my_rank()))
         log(f"[{self.node.node_id}] I am the leader (term {m.term})")
         msg = self.node.make(messages.COORDINATOR, leader=self.node.node_id,
                              rank=list(self.my_rank()), term=m.term)
@@ -187,25 +201,57 @@ class Election:
     def handle_coordinator(self, msg: dict, addr) -> None:
         m = self.node.membership
         if msg["term"] < m.term:
-            log(f"[{self.node.node_id}] ignored stale COORDINATOR from {msg['sender']} "
+            log(f"[{self.node.node_id}] ignored stale COORDINATOR for {msg['leader']} "
                   f"(term {msg['term']} < {m.term})")
             if self.is_leader():
                 # The sender is an old leader that missed our election (e.g. it was frozen or
                 # cut off). Tell it who leads now, otherwise it keeps believing it is leader.
                 self._announce_again(addr)
             return
+        if msg["term"] <= self._contested:
+            # We stepped down from this term because it had two leaders. Don't accept either;
+            # remind the claimant of our claim so it takes over with a newer term.
+            self._tell(msg["leader"], self.node.node_id, list(self.my_rank()), msg["term"])
+            return
         if self.rank_of(msg) < self.my_rank():
             # A lower node claims leadership: bully rule says we take over.
             m.term = max(m.term, msg["term"])
             self.start_election()
             return
+        if msg["term"] == m.term and m.leader_id not in (None, msg["leader"]):
+            self._same_term_conflict(msg)
+            return
         changed = m.leader_id != msg["leader"]
+        self._claim = (msg["leader"], msg["rank"])
         self._waiting_logged = False         # we have a leader again; log "no majority" next time
         m.term = msg["term"]
         m.leader_id = msg["leader"]
         self._got_coordinator.set()
         if changed:
             log(f"[{self.node.node_id}] new leader: {msg['leader']} (term {m.term})")
+
+    def _same_term_conflict(self, msg: dict) -> None:
+        """Y claims term T, but we already accepted X for T. Never switch inside a term."""
+        m = self.node.membership
+        first, other = m.leader_id, msg["leader"]
+        if self.is_leader():
+            # Only reached when Y outranks us (a lower claimant was taken over above).
+            m.leader_id = None
+            self._contested = m.term
+            log(f"[{self.node.node_id}] {other} also claims term {m.term} and outranks me; "
+                f"stepping down, waiting for a newer term")
+            self._tell(other, self.node.node_id, list(self.my_rank()), m.term)
+            return
+        log(f"[{self.node.node_id}] two leaders claim term {m.term}: keeping {first}, "
+            f"ignoring {other}; telling both")
+        if self._claim and self._claim[0] == first:
+            self._tell(other, first, self._claim[1], m.term)   # X's claim -> Y
+        self._tell(first, other, msg["rank"], m.term)          # Y's claim -> X
+
+    def _tell(self, to: str, leader: str, rank, term: int) -> None:
+        msg = self.node.make(messages.COORDINATOR, leader=leader, rank=rank, term=term,
+                             relayed_from=self.node.node_id)
+        self.node.send_to(to, msg)
 
     def handle_new_peer(self, node_id: str, role: str) -> None:
         # Tell every newly found controller who leads here. If two groups were split, each

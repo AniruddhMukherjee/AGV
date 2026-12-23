@@ -114,6 +114,7 @@ Diagram: `docs/architecture.png`
 5. **At least 3 controllers** so a majority still exists after one failure.
 6. **Apply only what is committed.** A table only ever sees committed entries, so a decision an old leader made while cut off can be thrown away without having changed anything (see *Ordered multicast*).
 7. **At most one leader.** A node becomes leader only if it can reach a majority of controllers; a leader that loses the majority steps down; a leader that hears from a newer term steps down. After a network split only the bigger side has a leader.
+8. **At most one leader per term.** A node never switches leaders inside a term. If two nodes claim the same term, the higher-ranked one takes over with a newer term.
 
 ## Message types
 | Message | From → To | Purpose |
@@ -212,6 +213,7 @@ AGV/
 - Triggers: 2 s after startup, when heartbeat reports the leader dead, when a lower node sends `ELECTION`, or when a lower node claims to be leader.
 - The node sends `ELECTION` to all controllers. Higher-ranked nodes reply `ANSWER` and run their own election. No `ANSWER` within 1 s: it becomes leader and sends `COORDINATOR`. `ANSWER` but no `COORDINATOR` within 3 s: it retries.
 - Every new leader increments the term. A `COORDINATOR` with an older term is ignored, and the current leader answers it with its own `COORDINATOR` so the old leader learns. `PEER_LIST` carries the term, so a restarted node never starts from an old one.
+- **One leader per term:** two nodes can both declare themselves leader of the same term (seen once at startup on Windows: one missed the other's `ANSWER`). A node that already accepted leader X for term T and hears Y claim T does not switch. A follower keeps X, prints `two leaders claim term T: keeping X, ignoring Y; telling both`, and sends each claimant the other's claim. The lower-ranked leader steps down (`Y also claims term T and outranks me; stepping down`) and accepts no leader for T any more. The higher-ranked one takes over with term T+1 (normal bully takeover), which everyone accepts. So the `ACK`s of one term always belong to one leader.
 - **Majority rule:** a node only becomes leader if it can reach a majority of controllers (itself included; majority = more than half of the most controllers seen, at least 3). Every second the node checks: a leader without a majority steps down; a node without a leader starts an election once a majority is reachable again. A leader that receives `SEQ`, `SYNC` or `COORDINATOR` from a newer term also steps down. So a lone first controller waits for a second one, and after a split only the bigger side has a leader.
 - **Automatic IDs:** every process makes its own short random ID from a UUID (`common/ids.py`, `uuid4`: random bits from the OS's secure random source): `C-3f9a` for controllers (4 hex digits), `A-07c6a9` for AGVs (6 hex digits, since there can be more of them). Lecture 06 recommends UUIDs over hand-given numbers. `--id` still exists for testing.
 - **Duplicate IDs:**
@@ -369,6 +371,8 @@ Testing flags:
 | Leader cut off from both followers (followers frozen) | leader steps down: `lost the majority (1 of 2 needed)` |
 | **Cut-off leader numbers a request (iptables split, Linux):** C3 isolated, a request for Z4-4 sent only to C3, the majority side (new leader C2) grants Z4-4 to someone else, network healed | before the fix: C3 kept its own #3 and its table said `A5:Z4-4` while the others said `none` (permanent divergence). After: C3 never applied its uncommitted #3, printed `dropped uncommitted #3..#3`, fetched C2's version; all applied logs identical |
 | Regression after the Raft rules: `--drop 0.4` on the leader, 4 random AGVs, leader `kill -9` mid-run, then restarted with an empty log | 62 SEQs dropped, 46 NACKs repaired them; restarted C3 caught up all 193 entries, applied log identical to C1's; 33 trips, no errors; tables identical |
+| Same-term claim injected at a follower (claimant ranked below the leader) | follower keeps the leader and tells it; leader takes over with term 2 |
+| Same-term claim injected at the leader (claimant ranked above it) | leader steps down; the fake claimant never acts, so the leader re-elects itself with term 3; followers follow |
 | Frozen leader (SIGSTOP 7 s) after the Raft rules | C2 took over (term 2), conflicting request denied and re-routed; after C3 resumed all three applied logs identical |
 | Leader frozen, then resumed | the other two elect a new leader (term 2) and serve AGVs; the old leader wakes up, is told about term 2, follows and catches up. One leader throughout, identical tables |
 | Second process started with an existing `--id` | the younger one exits within ~1 s (`ID_TAKEN`) |
