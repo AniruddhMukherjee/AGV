@@ -5,6 +5,26 @@ For what the project is and how to run it, see [README.md](README.md).
 
 ---
 
+## 2026-12-22: Cut-off-leader gap closed (Raft's safety rules)
+
+The last known correctness gap: a leader that is cut off keeps numbering requests for up to ~3 s (until its heartbeat timeout). It applied them to its own table at once, so after the network healed its table could differ from everyone else's for good.
+
+- **Reproduced first** (Linux, `iptables` split; script `tests/split_test.sh`, Linux, needs root): C3 (leader) isolated from C1/C2, a request for Z4-4 sent only to C3, the majority side (new leader C2, term 2) granted Z4-4 to another AGV, network healed. Result: C3 kept its own #2 and its table said `A5:Z4-4` while C1 and C2 said `none`, a permanent divergence.
+- **Fix** (`multicast.py` rewritten at its core; `election.py`, `__main__.py`, `state.py` docs):
+  - **Apply only committed entries.** The log holds *received* entries; an entry is *applied* to the table only once a majority holds it. The leader sends its commit point with every `SEQ` and `SYNC`. So a decision that is later thrown away never reaches any table. The leader still answers the AGV at the same moment (right after commit).
+  - **Truncation:** a node that starts following a leader of a new term drops every entry above its commit point and fetches them again with `NACK` (simple rule, chosen over a per-entry term comparison).
+  - **Up-to-date election rank:** (term of last entry, last sequence number, ID), Raft's rule. A node also refuses to follow a "new leader" whose log is behind its own and starts an election instead.
+  - **NOOP:** a new leader first adds a `NOOP` entry in its own term and only counts entries as committed through an entry of its own term (Raft paper, figure 8).
+  - `ACK` now carries the term; the leader ignores ACKs from older terms. Status line shows `log: #N (committed #C)`.
+- **Retested (Linux):**
+  - Split test: C3 never applied its uncommitted #3, printed `following C2 (term 2): dropped uncommitted #3..#3, fetching the leader's version`; all three tables and applied logs identical.
+  - `--drop 0.4` on the leader, 4 random AGVs, leader `kill -9` mid-run and restarted with an empty log: 62 SEQs dropped, 46 NACKs repaired them; restarted C3 caught up 193 entries, identical to C1; 33 AGV trips, no errors.
+  - Frozen leader (SIGSTOP 7 s): C2 took over, conflicting request denied and re-routed, all applied logs identical after C3 resumed.
+- **For the report:** our Bully election plus sequencer now carries Raft's safety rules (apply on commit, log truncation, up-to-date rank, commit only through the current term). A committed decision is never lost or changed, and every controller's table is built from exactly the same committed entries, also across network splits.
+**Windows test (3 controllers, 3 AGVs, one PC):** NOOP per term (#1–#5, #27), C-b98b dropped an uncommitted entry on following C-8e51, followers showed `committed` lagging `log` until commit, late joiner C-6f7e caught up #1..#5, same conflict/re-route outcome as before (#8–#18), handovers term 4→5→6, last controller alone refused to lead. All tables identical, ended `zones: none`. Seen at startup: two leaders briefly in term 2 (no harm, nothing committed); next item.
+
+---
+
 ## 2026-12-18: AGV ID clashes
 
 While explaining how the random IDs are made, a gap showed up: the duplicate-ID check only covered controllers. Two AGVs with the same ID would be treated as one robot, and since an AGV never conflicts with its own reservations, one could be granted a zone the other holds.
@@ -16,8 +36,7 @@ While explaining how the random IDs are made, a gap showed up: the duplicate-ID 
 - **Fixes:**
   - `membership.py` / `discovery.py`: a left ID only blocks stale messages (late heartbeats, second-hand `PEER_LIST`). A fresh `HELLO` means a new process and clears the block.
   - `vehicle.py` / `agv/__main__.py`: on Ctrl+C with no reachable controller, the AGV says the controllers will free its zones and exits at once; a second Ctrl+C no longer gives a traceback.
-- **Retested (Linux), the exact Windows sequence:** A9 parks, second A9 rejected, first A9 stopped, A9 started again: accepted (one `discovered` per controller), kept Z4-1 while parked, no `RELEASE_ALL`, released cleanly. AGV stopped after all controllers were killed: clean message, no traceback.
-- **Retested on Windows:** same sequence: second A9 rejected (`ID_TAKEN`); after the first left, A9 started again was accepted (one `discovered` per controller), drove Z4-4 -> Z4-1, kept Z4-1 while parked, no `RELEASE_ALL`, released cleanly; logs #1–#8 identical on all controllers.
+- **Retested (Linux), the exact Windows sequence:** A9 parks, second A9 rejected, first A9 stopped, A9 started again: accepted (one `discovered` per controller), kept Z4-1 while parked, no `RELEASE_ALL`, released cleanly. AGV stopped after all controllers were killed: clean message, no traceback. **Retested on Windows:** same sequence: second A9 rejected (`ID_TAKEN`); after the first left, A9 started again was accepted (one `discovered` per controller), drove Z4-4 -> Z4-1, kept Z4-1 while parked, no `RELEASE_ALL`, released cleanly; logs #1–#8 identical on all controllers.
 
 ---
 

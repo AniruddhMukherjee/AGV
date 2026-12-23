@@ -33,7 +33,8 @@ def main():
     heartbeat = Heartbeat(node)
     multicast = Multicast(node, drop_rate=args.drop)
     election = Election(node, heartbeat, discovery,
-                        last_seq=lambda: multicast.last_applied, majority=multicast.majority)
+                        last_seq=multicast.rank_key, majority=multicast.majority)
+    multicast.on_stale_leader(election.start_election)
     state = State(node, multicast)
 
     node.start()
@@ -51,7 +52,8 @@ def main():
             time.sleep(5)
             members = sorted(node.membership.peers())
             log(f"[{node.node_id}] members: {[node.node_id] + members}  leader: {node.membership.leader_id} "
-                  f"(term {node.membership.term})  log: #{multicast.last_applied}  zones: {state.summary()}")
+                  f"(term {node.membership.term})  log: #{multicast.last_received} (committed #{multicast.commit_index})  "
+                f"zones: {state.summary()}")
     except KeyboardInterrupt:
         node.stop()
         log(f"[{node.node_id}] stopped")

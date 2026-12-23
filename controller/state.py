@@ -10,19 +10,20 @@ What goes here:
 
 """Replicated reservation table: which AGV holds which warehouse zone.
 
-Every controller keeps a full copy. The table is changed ONLY by commands from the ordered
-log (multicast.on_deliver), so every copy applies the same commands in the same order and
-reaches the same result. A restarted node rebuilds its table simply by catching up the log.
+Every controller keeps a full copy. The table is changed ONLY by COMMITTED commands from the
+ordered log (multicast.on_deliver), so every copy applies the same commands in the same order
+and reaches the same result. An entry that is later thrown away (an old leader numbered it while
+cut off) never reaches any table. A restarted node rebuilds its table by catching up the log.
 
 Flow of a reservation
   1. An AGV sends RESERVE {zones, req_id} to a controller (normally the leader).
      A follower forwards the request to the leader unchanged.
   2. The leader submits the command to the ordered log.
-  3. Every controller applies it in log order:
+  3. Once a majority holds the entry (committed), every controller applies it in log order:
        granted if every zone is free or already held by this AGV, otherwise denied.
      All-or-nothing: an AGV reserves its whole path at once, or nothing. This is our
      deadlock rule (no AGV ever holds some zones while waiting for others).
-  4. Once the entry is committed (majority), the leader replies GRANT or DENY.
+  4. Right after applying it, the leader replies GRANT or DENY.
   5. RELEASE {zones} frees zones the same way (through the log).
 
 Retries and duplicates

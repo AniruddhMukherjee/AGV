@@ -102,8 +102,8 @@ Diagram: `docs/architecture.png`
 | Requirement | What it does in this system | Where |
 |---|---|---|
 | Dynamic discovery *(done)* | New controllers and AGVs broadcast `HELLO` over UDP. Existing controllers reply with `PEER_LIST` (members + current leader). | `controller/discovery.py` |
-| Leader election *(done)* | Bully election, run when the leader's heartbeats stop. Nodes are compared by *(last applied sequence number, node ID)*, so the node with the most up-to-date log wins. A node becomes leader only if it can reach a majority of controllers, so a split network never has two working leaders. | `controller/election.py`, `controller/heartbeat.py` |
-| Reliable ordered multicast *(done)* | The leader gives each request a global sequence number and multicasts it. Followers apply entries strictly in order, buffer out-of-order ones, and send `NACK` for gaps. Duplicates are dropped by request ID. | `controller/multicast.py` |
+| Leader election *(done)* | Bully election, run when the leader's heartbeats stop. Nodes are compared by *(term of last log entry, last sequence number, node ID)*, so the node with the most up-to-date log wins (Raft's rule: a newer term beats a longer log). A node becomes leader only if it can reach a majority of controllers, so a split network never has two working leaders. | `controller/election.py`, `controller/heartbeat.py` |
+| Reliable ordered multicast *(done)* | The leader gives each request a global sequence number and multicasts it. Followers keep entries strictly in order, buffer out-of-order ones, and send `NACK` for gaps. Entries are applied only once committed (majority); a node following a new leader drops its uncommitted entries. Duplicates are dropped by request ID. | `controller/multicast.py` |
 | Fault tolerance *(heartbeat done)* | Heartbeat failure detection, leader failover, release of locks held by crashed AGVs, and log catch-up for restarted nodes. | `controller/state.py`, `controller/heartbeat.py` |
 
 ## Design rules (keep the replicas identical)
@@ -112,7 +112,8 @@ Diagram: `docs/architecture.png`
 3. **Every leader has a term number.** Messages from an older term are ignored, so a restarted old leader can't hand out sequence numbers.
 4. **No circular waiting.** An AGV reserves its whole path at once (all-or-nothing `RESERVE` of several zones). It never holds some zones while waiting for others, so a deadlock cannot form.
 5. **At least 3 controllers** so a majority still exists after one failure.
-6. **At most one leader.** A node becomes leader only if it can reach a majority of controllers; a leader that loses the majority steps down; a leader that hears from a newer term steps down. After a network split only the bigger side has a leader.
+6. **Apply only what is committed.** A table only ever sees committed entries, so a decision an old leader made while cut off can be thrown away without having changed anything (see *Ordered multicast*).
+7. **At most one leader.** A node becomes leader only if it can reach a majority of controllers; a leader that loses the majority steps down; a leader that hears from a newer term steps down. After a network split only the bigger side has a leader.
 
 ## Message types
 | Message | From → To | Purpose |
@@ -125,9 +126,9 @@ Diagram: `docs/architecture.png`
 | `ELECTION` / `ANSWER` / `COORDINATOR` | controller ↔ controller | bully election |
 | `RESERVE` / `RELEASE` | AGV → controller (followers forward to the leader) | request or free a list of zones (`zones`, `req_id`) |
 | `SUBMIT` | follower → leader | forward a command to be sequenced |
-| `SEQ` | leader → followers | sequenced command (entry + leader's current term) |
-| `SYNC` | leader → followers, every 1 s | "my log ends at #N" (lets followers spot lost entries) |
-| `ACK` / `NACK` | follower → leader | "applied up to #N" / "send #A..#B again" |
+| `SEQ` | leader → followers | sequenced command (entry + leader's current term, commit point, and how up to date the leader's log is) |
+| `SYNC` | leader → followers, every 1 s | "my log ends at #N, committed up to #C" (lets followers spot lost entries and apply committed ones) |
+| `ACK` / `NACK` | follower → leader | "my log holds everything up to #N" (with its term) / "send #A..#B again" |
 | `GRANT` / `DENY` | leader → AGV, after commit | answer with `req_id`, `seq`, and on `DENY` which AGV holds which zone (`conflicts`) |
 | `CATCHUP` | – | reserved; catch-up is done with `SYNC` + `NACK` |
 
@@ -159,7 +160,6 @@ Checked against our project proposal (Group03.pdf) and the practical slides (01�
 ### Known gaps to fix (from the slides)
 - No socket timeouts yet (slides 03).
 - Proposal says "cells" and Raft-style voting; the code uses "zones" and bully. Align the report with the code.
-- A leader that is cut off keeps ordering requests until its heartbeat timeout (~3 s). Those entries never commit (no `GRANT` is sent), but they stay in its own log, so after it rejoins its log can differ from the majority's at those numbers. Fix: on rejoin, drop uncommitted entries the new leader doesn't have.
 
 ## Layout
 ```
@@ -188,6 +188,7 @@ AGV/
 ├── viewer/              optional display
 ├── tests/
 │   ├── test_grid.py     unit tests for agv/grid.py (python -m unittest tests.test_grid -v)
+│   ├── split_test.sh    cut-off-leader test with iptables (Linux, root)
 │   └── fake_agv.py      low-level test tool: reserve given zones, hold, release or crash
 └── docs/
 ```
@@ -207,7 +208,7 @@ AGV/
 5. **Where broadcasts go.** `BROADCAST_ADDR = "auto"` sends to the subnet broadcast of this machine (e.g. `192.168.29.255`, from its IP and `SUBNET_PREFIX`) and to `255.255.255.255` as a fallback. The subnet address leaves through the right adapter even with a VPN or virtual adapters. Each node prints the addresses it uses at startup.
 
 ### Election (bully)
-- Rank = (last applied sequence number, node ID); higher wins. With equal logs the ID breaks the tie (string order), so the winner is arbitrary but the same on every node.
+- Rank = (term of last log entry, last sequence number, node ID); higher wins. A newer term beats a longer log, so a node holding stale entries from an old term can't win. With equal logs the ID breaks the tie (string order), so the winner is arbitrary but the same on every node.
 - Triggers: 2 s after startup, when heartbeat reports the leader dead, when a lower node sends `ELECTION`, or when a lower node claims to be leader.
 - The node sends `ELECTION` to all controllers. Higher-ranked nodes reply `ANSWER` and run their own election. No `ANSWER` within 1 s: it becomes leader and sends `COORDINATOR`. `ANSWER` but no `COORDINATOR` within 3 s: it retries.
 - Every new leader increments the term. A `COORDINATOR` with an older term is ignored, and the current leader answers it with its own `COORDINATOR` so the old leader learns. `PEER_LIST` carries the term, so a restarted node never starts from an old one.
@@ -219,18 +220,23 @@ AGV/
 - **Leaving and restarts:** on Ctrl+C (or SIGTERM) a node sends `LEAVE` to all peers, which remove it at once (`... left`) and ignore that ID's late heartbeats and second-hand `PEER_LIST` entries. A fresh `HELLO` with that ID (a new process, e.g. the same `--id` started again) is accepted normally. A restarted node comes back with a new ID, so without this the old ID would count as a member until its timeout and raise the majority for good. The "largest group seen" also counts only controllers heard within the last 1.5 s. As a third safety net, a new node from the same IP as a silent node of the same role replaces it (`... looks like a restart of silent ..., dropping ...`). Remaining gap: a real crash plus a restart within ~1.5 s.
 
 ### Ordered multicast
+Three words: an entry is *received* (in this node's log, may still be thrown away), *committed* (a majority holds it: never lost or changed), *applied* (executed on the table).
 1. Any controller can submit a command; followers forward it to the leader (`SUBMIT`).
-2. The leader gives it the next sequence number, applies it, and sends `SEQ` to all followers.
-3. Followers apply strictly in order. Early entries wait in a hold-back queue; a gap triggers `NACK` and the leader resends. A `NACK` for the same range is not repeated within 1 s (`NACK_RETRY`), so catching up doesn't flood the leader.
-4. Every second the leader sends `SYNC` with the end of its log, so a follower that missed the *last* entry, or restarted with an empty log, notices and catches up with `NACK`.
-5. Followers send cumulative `ACK`s. An entry is committed once a majority has it. Majority = more than half of max(3, most controllers seen this run); it never shrinks when nodes crash, so two isolated halves can't both commit.
-6. Duplicates: entries already applied are ignored; a request ID submitted twice gets one sequence number.
-7. The election rank uses the last applied sequence number, so a restarted node with an empty log can't win against a node with the full log.
+2. The leader gives it the next sequence number and its term, adds it to its log and sends `SEQ` to all followers.
+3. Followers add entries strictly in order. Early entries wait in a hold-back queue; a gap triggers `NACK` and the leader resends. A `NACK` for the same range is not repeated within 1 s (`NACK_RETRY`), so catching up doesn't flood the leader.
+4. Followers send cumulative `ACK`s (with their term; the leader ignores ACKs from older terms). An entry is committed once a majority has it. Majority = more than half of max(3, most controllers seen this run).
+5. **Every node applies an entry only once it is committed.** The leader sends its commit point with every `SEQ` and `SYNC`. The leader answers the AGV right after applying.
+6. Every second the leader sends `SYNC` with the end of its log and its commit point, so a follower that missed the *last* entry, or restarted with an empty log, notices and catches up with `NACK`.
+7. Duplicates: entries already in the log are ignored; a request ID submitted twice gets one sequence number.
+8. **Leader changes and network splits (Raft's safety rules):**
+   - **Truncation:** a node that starts following a leader of a new term drops every entry above its commit point and fetches them again from that leader (`following ... dropped uncommitted #a..#b`). This repairs an old leader that numbered requests while it was cut off: those entries never committed, so they never reached its table, and the new leader's version replaces them.
+   - **Up-to-date rank:** the election rank is (term of last entry, last sequence number). A node also refuses to follow a "new leader" whose log is behind its own, and starts an election instead (`not following, starting an election`).
+   - **NOOP:** a new leader first adds a `NOOP` entry in its own term, and only counts entries as committed through an entry of its *own* term; earlier entries commit together with it. Without this, an entry from an old term could look committed and later be replaced (Raft paper, figure 8). `NOOP` entries show up in the logs; the table ignores them.
 
 ### Reservation table
 1. An AGV sends `RESERVE {zones, req_id}` to the leader (a follower forwards it unchanged and remembers where to answer).
-2. The leader submits it to the ordered log. Every controller applies it in log order: **granted only if every zone is free or already held by that AGV**, otherwise denied. All-or-nothing, so an AGV never waits while holding zones (deadlock rule).
-3. After commit (majority), the leader replies `GRANT` or `DENY`. `RELEASE` frees zones the same way.
+2. The leader submits it to the ordered log. Once committed, every controller applies it in log order: **granted only if every zone is free or already held by that AGV**, otherwise denied. All-or-nothing, so an AGV never waits while holding zones (deadlock rule).
+3. Right after applying it, the leader replies `GRANT` or `DENY`. `RELEASE` frees zones the same way.
 4. **Retries:** an AGV without an answer resends with the same `req_id` to the next controller. A request already in the log is not ordered again; the stored answer is re-sent. Answers may arrive twice (e.g. a new leader re-confirming); the AGV matches them by `req_id`.
 5. **Crashed AGVs:** the leader checks every second which AGVs hold zones. One missing from the membership table for `AGV_RELEASE_GRACE` (5 s) gets a sequenced `RELEASE_ALL`, so every copy frees its zones at the same point in the order.
 6. The table is only changed by log entries, so a restarted controller rebuilds it by catching up the log.
@@ -314,6 +320,8 @@ Start two fake AGVs for the same zone at the same moment to see exactly one `GRA
 
 Unit tests: `python -m unittest tests.test_grid -v`.
 
+Network split test (Linux only, root, uses `iptables`, e.g. on a VM): `sudo bash tests/split_test.sh`. Expected: all three tables identical at the end, and C3 prints `dropped uncommitted`.
+
 Testing flags:
 - `--test-multicast`: this node submits a numbered TEST command every 3 s (use on one node).
 - `--drop 0.3`: when this node is leader, it drops 30 % of `SEQ` messages on purpose, to show `NACK` repair. Always use `python -m controller`; running `controller/__main__.py` directly breaks the `common` imports.
@@ -359,6 +367,9 @@ Testing flags:
 | Controller restarted | catches up the log and has the same table |
 | Split groups (startup broadcasts lost) | merged under one leader within ~5 s of the next `HELLO` (since the majority rule, only the bigger group has a leader in the meantime) |
 | Leader cut off from both followers (followers frozen) | leader steps down: `lost the majority (1 of 2 needed)` |
+| **Cut-off leader numbers a request (iptables split, Linux):** C3 isolated, a request for Z4-4 sent only to C3, the majority side (new leader C2) grants Z4-4 to someone else, network healed | before the fix: C3 kept its own #3 and its table said `A5:Z4-4` while the others said `none` (permanent divergence). After: C3 never applied its uncommitted #3, printed `dropped uncommitted #3..#3`, fetched C2's version; all applied logs identical |
+| Regression after the Raft rules: `--drop 0.4` on the leader, 4 random AGVs, leader `kill -9` mid-run, then restarted with an empty log | 62 SEQs dropped, 46 NACKs repaired them; restarted C3 caught up all 193 entries, applied log identical to C1's; 33 trips, no errors; tables identical |
+| Frozen leader (SIGSTOP 7 s) after the Raft rules | C2 took over (term 2), conflicting request denied and re-routed; after C3 resumed all three applied logs identical |
 | Leader frozen, then resumed | the other two elect a new leader (term 2) and serve AGVs; the old leader wakes up, is told about term 2, follows and catches up. One leader throughout, identical tables |
 | Second process started with an existing `--id` | the younger one exits within ~1 s (`ID_TAKEN`) |
 | Automatic IDs: 3× `python server.py`, 3 AGVs without `--id` | IDs like `C-f4b6`, `A-f744`; election, scripted conflict and re-routing work as before |
