@@ -169,7 +169,8 @@ class Multicast:
         while self.last_applied < self.commit_index:
             entry = self.log[self.last_applied + 1]
             self.last_applied = entry["seq"]
-            log(f"[{self.node.node_id}] deliver #{entry['seq']} (term {entry['term']}): {entry['cmd']}")
+            lc = self.node.clock.tick()               # applying an entry is a local event
+            log(f"[{self.node.node_id}] deliver #{entry['seq']} (term {entry['term']}, L={lc}): {entry['cmd']}")
             for callback in self._deliver_callbacks:
                 try:
                     callback(entry)

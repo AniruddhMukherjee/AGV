@@ -117,6 +117,8 @@ Diagram: `docs/architecture.png`
 8. **At most one leader per term.** A node never switches leaders inside a term. If two nodes claim the same term, the higher-ranked one takes over with a newer term.
 
 ## Message types
+Every message also carries `lc`, the sender's Lamport clock (see Logical time).
+
 | Message | From → To | Purpose |
 |---|---|---|
 | `HELLO` | any new node → broadcast | announce itself |
@@ -155,7 +157,7 @@ Checked against our project proposal (Group03.pdf) and the practical slides (01�
 | AGV client | simulated vehicles | – | done: configurable grid, whole-route reservation, release-as-you-go, re-routing, scripted and seeded-random modes, clean shutdown | `agv/` |
 | Deadlock freedom | ordering prevents deadlock | – | done: whole route reserved at once (no hold-and-wait while moving); parked AGVs hold one zone, conflicts between them resolved by re-routing | `controller/state.py`, `agv/vehicle.py` |
 | Durable local store | log on disk | 06 ("durability of leader state" is a design choice) | decided: log kept in memory; a restarted node replays it from its peers. Lost only if every controller crashes at once | – |
-| Logical time | not in proposal | 05 | not used; sequence numbers do the ordering | – |
+| Logical time | not in proposal | 05 | done: Lamport clock on every node and message (`lc` field), `L=` in the logs, `tests/merge_logs.py`; ordering itself stays with the sequencer (see Logical time) | `common/lamport.py` |
 | Demo on 2 physical machines | – | 01 | tested on home Wi-Fi: two Windows laptops, and three Linux VMs (eduroam blocks broadcast) | – |
 
 ### Known gaps to fix (from the slides)
@@ -170,6 +172,7 @@ AGV/
 │   ├── ids.py           automatic node IDs (C-3f9a, A-b71c) from a UUID
 │   ├── messages.py      message types, make / encode / decode (JSON over UDP)
 │   ├── net.py           UDP socket helpers (broadcast, send, receive)
+│   ├── lamport.py       Lamport clock: tick on send / local event, max+1 on receive
 │   ├── log.py           thread-safe log() so lines from different threads don't merge
 │   └── settings.py      ports, broadcast address, HELLO / heartbeat / election timing
 ├── controller/
@@ -190,6 +193,7 @@ AGV/
 ├── tests/
 │   ├── test_grid.py     unit tests for agv/grid.py (python -m unittest tests.test_grid -v)
 │   ├── split_test.sh    cut-off-leader test with iptables (Linux, root)
+│   ├── merge_logs.py    merge logs of several nodes/machines into one order by Lamport time
 │   └── fake_agv.py      low-level test tool: reserve given zones, hold, release or crash
 └── docs/
 ```
@@ -234,6 +238,21 @@ Three words: an entry is *received* (in this node's log, may still be thrown awa
    - **Truncation:** a node that starts following a leader of a new term drops every entry above its commit point and fetches them again from that leader (`following ... dropped uncommitted #a..#b`). This repairs an old leader that numbered requests while it was cut off: those entries never committed, so they never reached its table, and the new leader's version replaces them.
    - **Up-to-date rank:** the election rank is (term of last entry, last sequence number). A node also refuses to follow a "new leader" whose log is behind its own, and starts an election instead (`not following, starting an election`).
    - **NOOP:** a new leader first adds a `NOOP` entry in its own term, and only counts entries as committed through an entry of its *own* term; earlier entries commit together with it. Without this, an entry from an old term could look committed and later be replaced (Raft paper, figure 8). `NOOP` entries show up in the logs; the table ignores them.
+
+### Logical time (slides 05)
+
+**Lamport clock on every node** (`common/lamport.py`): every controller and every AGV has one. Every message carries the sender's clock in `lc` (slide 32: one extra JSON field).
+- Send (each unicast or broadcast separately): clock + 1, and the new value goes in the message.
+- Receive: clock = max(clock, `lc`) + 1.
+- Local events: applying a committed entry (`deliver`) and winning an election: clock + 1.
+
+The value is shown as `L=` on the important lines: `deliver`, `I am the leader`, `new leader`, and the AGV's `standing on` / `GRANTED`. `python tests/merge_logs.py c1.log c2.log c3.log a1.log` merges logs (also from different machines) into one order by (L, node ID). This order is consistent with happened-before: the leader's `deliver #n` comes before the AGV's `GRANTED (#n)`, which comes before the followers' `deliver #n`.
+
+**The clock changes no decision.** Ordering comes from the sequencer, because:
+- **Lamport-based total order (slide 34) would break fault tolerance.** It delivers a message only when *every* process has acknowledged it, so one crashed controller blocks all deliveries. It also needs n² acknowledgements and reliable FIFO channels, which UDP doesn't give. Sequencer + majority commit tolerates a crash.
+- **We already use Lamport's rule where it matters.** The leader **term** follows it: a new leader increments it, every node takes `max(mine, received)`, and older terms are ignored. **(term, seq)** totally orders every log entry, and the election rank (term, seq, ID) uses the node ID as tie-breaker, like Lamport's total order (slide 26).
+- **No vector clocks needed.** The only causal chains are request → reply → next request of the same AGV, and they always pass through the sequencer (an AGV sends its next request only after the reply, which comes after commit), so total order already respects causality. Vector clocks give only a partial order and would have to handle controllers joining and leaving (slide 33).
+- **Slide 33's restart rule:** a node restarting with the same ID and counter 0 breaks monotonicity, so use a new ID per start. Every `server.py` start already gets a fresh UUID-based ID.
 
 ### Reservation table
 1. An AGV sends `RESERVE {zones, req_id}` to the leader (a follower forwards it unchanged and remembers where to answer).

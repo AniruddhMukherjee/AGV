@@ -5,6 +5,16 @@ For what the project is and how to run it, see [README.md](README.md).
 
 ---
 
+## 2026-12-24: Logical time (Lamport clocks)
+
+- **Decision** (after reading slides 05): a Lamport clock on every node and message, shown in the logs; ordering stays with the sequencer. Rejected: Lamport-based totally ordered multicast (slide 34): one crashed controller blocks all deliveries, n² messages, needs reliable FIFO channels. Rejected: vector clocks: only a partial order, membership changes (slide 33), and causality already follows from request → reply → request through the sequencer.
+- **Code:** `common/lamport.py` (tick / receive / stamp); `controller/node.py` and `agv/link.py` stamp every message (`lc` field) and apply the receive rule; local events: `deliver` and winning an election; `L=` on `deliver`, `I am the leader`, `new leader`, AGV `standing on` / `GRANTED`; `tests/merge_logs.py` merges logs from several machines by (L, node ID), also PowerShell's UTF-16 logs.
+- **Already Lamport-like, now documented:** term follows the max rule; (term, seq) totally orders entries; election rank breaks ties by ID; new UUID-based ID per start (slide 33).
+- **Tested (Linux):** 3 controllers + 3-AGV conflict scenario + leader stop; merged log in happened-before order (leader `deliver #12 (L=381)` → A2 `GRANTED (#12, L=383)` → followers' `deliver #12`). `split_test.sh` passed, unit tests OK, 0 tracebacks.
+- **Windows test** (3 controllers + 3 AGVs + leader stop and restart, logs saved with Tee-Object, merged with merge_logs.py): every RESERVE in happened-before order, e.g. #8: leader deliver L=1844 → A-a54162 GRANTED L=1846 → followers L=1851/1852; restarted node applied #1–#21 later (L=3243–3303) during catch-up. All decisions #1–#25 identical; terms 2–5 each with a NOOP (term 2 and 4 from the new-member election rule, higher ID wins on equal logs).
+
+---
+
 ## 2026-12-23: Cross-machine test with a real network split (3 VMs + Windows)
 
 - **Setup:** one controller per Kali VM (192.168.29.146 / .121 / .193), AGVs on the Windows laptop (192.168.29.219). All on commit `13e6bd7`.

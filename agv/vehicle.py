@@ -63,7 +63,7 @@ class Vehicle:
         if reply["type"] == messages.DENY:
             holder = reply["conflicts"].get(self.position)
             raise StartZoneTaken(f"start zone {self.position} is held by {holder}")
-        self.say(f"standing on {self.position} (#{reply['seq']})")
+        self.say(f"standing on {self.position} (#{reply['seq']}, L={reply['L']})")
 
     # --- one trip -------------------------------------------------------------------
     def go_to(self, target: str) -> bool:
@@ -81,7 +81,7 @@ class Vehicle:
             if reply is None:
                 return False                         # stopped
             if reply["type"] == messages.GRANT:
-                self.say(f"GRANTED {len(path)} zones (#{reply['seq']})")
+                self.say(f"GRANTED {len(path)} zones (#{reply['seq']}, L={reply['L']})")
                 self._drive(path)
                 return True
 

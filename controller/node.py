@@ -23,6 +23,7 @@ import time
 
 from common.log import log
 from common import messages, net
+from common.lamport import LamportClock
 
 
 class Node:
@@ -32,6 +33,7 @@ class Node:
         self.node_id = node_id
         self.role = role
         self.membership = Membership(node_id)
+        self.clock = LamportClock()                   # Lamport clock, see common/lamport.py
 
         self.unicast = net.udp_socket()               # direct node-to-node messages
         self.port = self.unicast.getsockname()[1]
@@ -48,6 +50,7 @@ class Node:
     def _dispatch(self, msg: dict, addr) -> None:
         if msg.get("sender") == self.node_id and msg["type"] not in (messages.HELLO, messages.ID_TAKEN):
             return                                    # our own broadcast echoed back
+        self.clock.receive(msg.get("lc"))             # receive event (Lamport rule)
         # HELLO and ID_TAKEN with our own ID still go to discovery: it checks whether they
         # are our own echo or a second process started with the same --id.
         for handler in self._handlers.get(msg["type"], []):
@@ -79,7 +82,7 @@ class Node:
 
     def send(self, msg: dict, addr) -> None:
         try:
-            net.send(self.unicast, msg, tuple(addr))
+            net.send(self.unicast, self.clock.stamp(msg), tuple(addr))
         except OSError:
             pass        # peer is gone or unreachable; heartbeat timeout will deal with it
 
@@ -91,7 +94,7 @@ class Node:
         return True
 
     def broadcast(self, msg: dict) -> None:
-        net.broadcast(self.unicast, msg)
+        net.broadcast(self.unicast, self.clock.stamp(msg))
 
     # --- lifecycle -------------------------------------------------------
     def start(self) -> None:

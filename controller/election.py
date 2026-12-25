@@ -173,7 +173,7 @@ class Election:
         m.term += 1
         m.leader_id = self.node.node_id
         self._claim = (self.node.node_id, list(self.my_rank()))
-        log(f"[{self.node.node_id}] I am the leader (term {m.term})")
+        log(f"[{self.node.node_id}] I am the leader (term {m.term}, L={self.node.clock.tick()})")
         msg = self.node.make(messages.COORDINATOR, leader=self.node.node_id,
                              rank=list(self.my_rank()), term=m.term)
         for peer in self._controllers().values():
@@ -228,7 +228,7 @@ class Election:
         m.leader_id = msg["leader"]
         self._got_coordinator.set()
         if changed:
-            log(f"[{self.node.node_id}] new leader: {msg['leader']} (term {m.term})")
+            log(f"[{self.node.node_id}] new leader: {msg['leader']} (term {m.term}, L={self.node.clock.time})")
 
     def _same_term_conflict(self, msg: dict) -> None:
         """Y claims term T, but we already accepted X for T. Never switch inside a term."""

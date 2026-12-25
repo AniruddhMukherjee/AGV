@@ -26,6 +26,7 @@ import time
 import uuid
 
 from common import messages, net
+from common.lamport import LamportClock
 from common.log import log
 from common.settings import (AGV_REPLY_TIMEOUT, AGV_RETRIES, BUFFER_SIZE,
                              HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT)
@@ -39,6 +40,7 @@ class Link:
         self.ip = net.local_ip()
         self.port = self.sock.getsockname()[1]
         self.running = threading.Event()
+        self.clock = LamportClock()                  # Lamport clock, see common/lamport.py
         self._lock = threading.Lock()
         self._controllers = {}                       # id -> {"addr": (ip, port), "last_seen": t}
         self.leader = None
@@ -55,7 +57,7 @@ class Link:
         hello = self._make(messages.HELLO, role="agv", ip=self.ip, port=self.port)
         for _ in range(3):                           # UDP can drop packets: say it a few times
             try:
-                net.broadcast(self.sock, hello)
+                net.broadcast(self.sock, self.clock.stamp(hello))
             except OSError:
                 pass
             time.sleep(wait / 3)
@@ -148,6 +150,7 @@ class Link:
                 continue                             # timeout tick, Windows UDP quirk, junk
             except OSError:
                 break                                # socket closed by stop()
+            msg["L"] = self.clock.receive(msg.get("lc"))   # receive event; L shown in the AGV's log
             kind = msg["type"]
             if kind == messages.PEER_LIST:
                 me = msg["me"]
@@ -181,7 +184,7 @@ class Link:
 
     def _send(self, msg: dict, addr) -> None:
         try:
-            net.send(self.sock, msg, addr)
+            net.send(self.sock, self.clock.stamp(msg), addr)
         except OSError:
             pass                                     # network down (e.g. cable out): just retry later
 
