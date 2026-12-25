@@ -24,8 +24,8 @@ PY
 }
 send A1 Z1-1 $U3; sleep 1                       # normal, committed entry #1
 echo "--- split: C3 cut off from C1/C2"
-for p in $U1 $U2 50000; do iptables -A OUTPUT -p udp --sport $U3 --dport $p -j DROP; done
-for p in $U1 $U2; do iptables -A OUTPUT -p udp --sport $p --dport $U3 -j DROP; iptables -A OUTPUT -p udp --sport $p --dport 50000 -j DROP; done
+for p in $U1 $U2 50000 50001; do iptables -A OUTPUT -p udp --sport $U3 --dport $p -j DROP; done   # 50001: IP multicast group (SEQ)
+for p in $U1 $U2; do iptables -A OUTPUT -p udp --sport $p --dport $U3 -j DROP; iptables -A OUTPUT -p udp --sport $p --dport 50000 -j DROP; iptables -A OUTPUT -p udp --sport $p --dport 50001 -j DROP; done
 send A5 Z4-4 $U3                                # only C3 sees this
 sleep 6                                         # C1/C2 elect a new leader
 send A6 Z4-4 $U1                                # majority side: someone else wants Z4-4
@@ -35,4 +35,4 @@ iptables -F OUTPUT
 sleep 8
 for n in 1 2 3; do echo "C$n: $(grep -h members $L/c$n.log | tail -1 | sed 's/.*\(leader.*\)/\1/')"; done
 for n in 1 2 3; do echo "== C$n Z4-4 lines:"; grep -h "Z4-4" $L/c$n.log | grep -v deliver; done
-kill $P1 $P2 $P3 2>/dev/null; iptables -F OUTPUT
+kill $P1 $P2 $P3 2>/dev/null; iptables -F OUTPUT    

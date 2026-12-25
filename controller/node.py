@@ -11,6 +11,19 @@ What goes here:
 
 
 
+"""The main controller program. Starts and connects all the other parts.
+
+Requirement covered: architectural model
+Owner: (assign a group member)
+
+What goes here:
+- Start the discovery, heartbeat, election and multicast parts
+- Accept connections from AGVs and forward their requests to the leader
+- Run with: python3 -m controller.node
+"""
+
+
+
 """One controller process: owns the sockets, the membership table and the message router.
 
 Modules (discovery, heartbeat, election, ...) register a handler per message type:
@@ -24,6 +37,7 @@ import time
 from common.log import log
 from common import messages, net
 from common.lamport import LamportClock
+from common.settings import MULTICAST_GROUP, MULTICAST_PORT, USE_IP_MULTICAST
 
 
 class Node:
@@ -38,6 +52,15 @@ class Node:
         self.unicast = net.udp_socket()               # direct node-to-node messages
         self.port = self.unicast.getsockname()[1]
         self.discovery_sock = net.udp_broadcast_socket()
+        self.mcast_sock = None                        # IP multicast group for SEQ, see multicast()
+        if USE_IP_MULTICAST:
+            try:
+                self.mcast_sock = net.multicast_receive_socket()
+                net.enable_multicast_send(self.unicast)   # SEQ leaves from our unicast port, so
+                                                          # followers ACK to the right address
+            except OSError as e:
+                self.mcast_sock = None
+                log(f"[{node_id}] IP multicast not available ({e}); sending SEQ by unicast")
 
         self._handlers = {}
         self.running = threading.Event()
@@ -93,14 +116,26 @@ class Node:
         self.send(msg, peer["addr"])
         return True
 
+    def multicast(self, msg: dict) -> bool:
+        """Send once to the IP multicast group (every controller that joined it).
+        Returns False if IP multicast is off or unavailable: then the caller uses unicast."""
+        if self.mcast_sock is None:
+            return False
+        try:
+            net.send(self.unicast, self.clock.stamp(msg), (MULTICAST_GROUP, MULTICAST_PORT))
+            return True
+        except OSError:
+            return False
+
     def broadcast(self, msg: dict) -> None:
         net.broadcast(self.unicast, self.clock.stamp(msg))
 
     # --- lifecycle -------------------------------------------------------
     def start(self) -> None:
         self.running.set()
-        for sock in (self.unicast, self.discovery_sock):
-            threading.Thread(target=self._listen, args=(sock,), daemon=True).start()
+        for sock in (self.unicast, self.discovery_sock, self.mcast_sock):
+            if sock is not None:
+                threading.Thread(target=self._listen, args=(sock,), daemon=True).start()
 
     def stop(self) -> None:
         """Say LEAVE to every peer (twice: UDP may drop one), then close the sockets."""
@@ -110,5 +145,6 @@ class Node:
             for addr in peers:
                 self.send(leave, addr)
         self.running.clear()
-        for sock in (self.unicast, self.discovery_sock):
-            sock.close()
+        for sock in (self.unicast, self.discovery_sock, self.mcast_sock):
+            if sock is not None:
+                sock.close()

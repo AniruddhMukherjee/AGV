@@ -5,6 +5,26 @@ For what the project is and how to run it, see [README.md](README.md).
 
 ---
 
+## 2026-12-25: SEQ over IP multicast (slides 07)
+
+- **Decision:** the open question "IP multicast vs unicast" (slides 07). IP multicast only fixes the efficiency problem of sending to a group by unicast; loss and ordering are still our protocol's job (hold-back, `NACK`, `SYNC`, majority commit, truncation). So: send `SEQ` once over IP multicast, keep everything else unicast, and let the existing repair cover lost multicast. Rejected: all messages over multicast (`ACK`/`NACK` are point-to-point, AGVs aren't group members).
+- **Measured first:** `tests/mcast_check.py` (receiver on every machine, one sender): IP multicast worked on all four machines (3 Kali VMs + Windows), with the sender on a VM and on Windows.
+- **Code:**
+  - `common/settings.py`: `USE_IP_MULTICAST = True`, group `239.255.0.3`, port `50001`, TTL 1.
+  - `common/net.py`: `multicast_receive_socket()` (`IP_ADD_MEMBERSHIP` on the LAN adapter) and `enable_multicast_send()` (TTL, `IP_MULTICAST_IF`, loopback on).
+  - `controller/node.py`: joins the group at startup (falls back to unicast with a log line if it can't), listens on it, `node.multicast(msg)`.
+  - `controller/multicast.py`: a new entry goes to the group once; unicast per follower only if multicast is off or the send fails. Resends after `NACK` and `SYNC` stay unicast.
+  - Startup line shows `SEQ via IP multicast 239.255.0.3:50001` or `SEQ via unicast`.
+  - `tests/split_test.sh`: also blocks the group port, otherwise the isolated leader's `SEQ`s would cross the simulated split.
+- **Tested (Linux):**
+  - 3-AGV conflict scenario + leader stop: 0 `NACK`s (every `SEQ` arrived over the group), identical tables.
+  - Multicast silently dropped (iptables INPUT drop on port 50001): all 20 copies lost, followers repaired everything with `SYNC` + 26 `NACK`s, identical tables, AGVs completed their trips.
+  - (An OUTPUT drop rule makes `sendto` fail on Linux; the leader then fell back to unicast by itself. Also correct.)
+  - Regression: `split_test.sh` passed (`dropped uncommitted #3..#3`, all `committed #6`); `--drop 0.4` + 4 random AGVs + leader `kill -9` and restart: all three `#153 (committed #153)`, applied logs identical, 24/24 trips, 61 dropped SEQs repaired by 81 NACKs, 0 tracebacks; unit tests OK.
+- **Windows test** (3 controllers on one PC + 3 AGVs + leader stop and restart): every startup line `SEQ via IP multicast 239.255.0.3:50001`; only 2 NACKs, both catch-ups (late joiner `#1..#1`, restarted node `#1..#23`), none for #2–#26, so every controller on the PC received each multicast SEQ. Same decisions everywhere, terms 2 and 3 with NOOPs, all `committed #27`, `zones: none`. VM test pending.
+
+---
+
 ## 2026-12-24: Logical time (Lamport clocks)
 
 - **Decision** (after reading slides 05): a Lamport clock on every node and message, shown in the logs; ordering stays with the sequencer. Rejected: Lamport-based totally ordered multicast (slide 34): one crashed controller blocks all deliveries, n² messages, needs reliable FIFO channels. Rejected: vector clocks: only a partial order, membership changes (slide 33), and causality already follows from request → reply → request through the sequencer.

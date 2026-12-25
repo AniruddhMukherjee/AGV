@@ -10,6 +10,18 @@ What goes here:
 """
 
 
+"""Leader numbers each request; everyone applies them in that order.
+
+Requirement covered: reliable ordered multicast
+Owner: (assign a group member)
+
+What goes here:
+- Sequence numbers from the leader
+- Followers detect missing numbers and ask for a resend
+- Apply requests strictly in order
+"""
+
+
 """Reliable totally ordered multicast with a sequencer (the leader), with Raft's safety rules.
 
 Goal: every controller applies the same COMMITTED commands in the same order, so every copy
@@ -206,6 +218,17 @@ class Multicast:
             return
         self.node.send(self.node.make(messages.SEQ, entry=entry, **self._leader_fields()), addr)
 
+    def _send_seq_to_all(self, entry: dict, peers: dict) -> None:
+        """New entry -> every follower: one IP multicast send if available (slides 07),
+        else one unicast per follower. Resends after NACK always go by unicast."""
+        if self.drop_rate and random.random() < self.drop_rate:
+            log(f"[{self.node.node_id}] (test) dropped SEQ #{entry['seq']}")
+            return
+        if self.node.multicast(self.node.make(messages.SEQ, entry=entry, **self._leader_fields())):
+            return
+        for peer in peers.values():
+            self._send_seq(entry, peer["addr"], may_drop=False)
+
     # --- leader side ---------------------------------------------------------
     def _sequence(self, cmd: dict, req_id: str) -> bool:
         """Number a command and send it to the followers. Returns True if it was added."""
@@ -222,8 +245,7 @@ class Multicast:
                      "cmd": cmd, "req_id": req_id}
             self._append(entry)
             peers = self._controllers()
-        for peer in peers.values():
-            self._send_seq(entry, peer["addr"])
+        self._send_seq_to_all(entry, peers)
         self._update_commit()
         return True
 

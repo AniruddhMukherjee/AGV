@@ -21,6 +21,14 @@ SYNC_INTERVAL = 1.0             # leader announces the end of its log this often
 NACK_RETRY = 1.0                # don't repeat a NACK for the same range sooner than this
 BUFFER_SIZE = 65535
 
+# IP multicast for SEQ (slides 07): the leader sends each entry once to the group instead of
+# once per follower. SYNC, ACK, NACK and resends stay unicast, so if a network drops
+# multicast, followers still get every entry through SYNC + NACK (only slower).
+USE_IP_MULTICAST = True         # False: one unicast SEQ per follower
+MULTICAST_GROUP = "239.255.0.3" # administratively scoped range (239.x): local use only
+MULTICAST_PORT = 50001
+MULTICAST_TTL = 1               # 1 = stays on the local network, never crosses a router
+
 AGV_RELEASE_GRACE = 5.0         # an AGV gone this long (after heartbeat removed it) loses its zones
 
 # --- Warehouse and AGV client ---------------------------------------------------

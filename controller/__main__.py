@@ -10,6 +10,7 @@ import uuid
 from common.ids import from_arg
 from common.log import log, stop_on_sigterm
 from common.net import broadcast_addresses
+from common.settings import MULTICAST_GROUP, MULTICAST_PORT
 from controller.discovery import Discovery
 from controller.election import Election
 from controller.heartbeat import Heartbeat
@@ -45,7 +46,9 @@ def main():
     state.start()
     if args.test_multicast:
         threading.Thread(target=_test_submitter, args=(node, multicast), daemon=True).start()
-    log(f"[{node.node_id}] started, unicast port {node.port}, broadcasting to {broadcast_addresses()}")
+    seq_via = (f"IP multicast {MULTICAST_GROUP}:{MULTICAST_PORT}" if node.mcast_sock else "unicast")
+    log(f"[{node.node_id}] started, unicast port {node.port}, broadcasting to {broadcast_addresses()}, "
+        f"SEQ via {seq_via}")
 
     try:
         while True:

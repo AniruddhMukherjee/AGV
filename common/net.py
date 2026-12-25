@@ -17,7 +17,8 @@ import ipaddress
 import socket
 
 from common import messages
-from common.settings import BROADCAST_ADDR, BUFFER_SIZE, DISCOVERY_PORT, SUBNET_PREFIX
+from common.settings import (BROADCAST_ADDR, BUFFER_SIZE, DISCOVERY_PORT, MULTICAST_GROUP,
+                             MULTICAST_PORT, MULTICAST_TTL, SUBNET_PREFIX)
 
 LIMITED_BROADCAST = "255.255.255.255"
 
@@ -70,6 +71,29 @@ def udp_socket() -> socket.socket:
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)   # so it can also send HELLO broadcasts
     sock.bind(("", 0))
     return sock
+
+
+def multicast_receive_socket(group: str = MULTICAST_GROUP, port: int = MULTICAST_PORT) -> socket.socket:
+    """UDP socket that receives the IP multicast group (slides 07: IP_ADD_MEMBERSHIP).
+    Joins on the LAN adapter, not "any": VMs and laptops often have several adapters and the
+    OS may otherwise pick the wrong one. Several processes on one machine can join.
+    Raises OSError if this machine can't join (no network, multicast not supported)."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    if hasattr(socket, "SO_REUSEPORT"):          # not on Windows
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+    sock.bind(("", port))
+    sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                    socket.inet_aton(group) + socket.inet_aton(local_ip()))
+    return sock
+
+
+def enable_multicast_send(sock: socket.socket) -> None:
+    """Let an ordinary UDP socket send to the group (sender side of slides 07).
+    TTL 1: local network only. Loopback on: other controllers on the same machine get it too."""
+    sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, MULTICAST_TTL)
+    sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(local_ip()))
+    sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
 
 
 def send(sock: socket.socket, msg: dict, addr: tuple) -> None:

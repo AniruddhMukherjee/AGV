@@ -103,7 +103,7 @@ Diagram: `docs/architecture.png`
 |---|---|---|
 | Dynamic discovery *(done)* | New controllers and AGVs broadcast `HELLO` over UDP. Existing controllers reply with `PEER_LIST` (members + current leader). | `controller/discovery.py` |
 | Leader election *(done)* | Bully election, run when the leader's heartbeats stop. Nodes are compared by *(term of last log entry, last sequence number, node ID)*, so the node with the most up-to-date log wins (Raft's rule: a newer term beats a longer log). A node becomes leader only if it can reach a majority of controllers, so a split network never has two working leaders. | `controller/election.py`, `controller/heartbeat.py` |
-| Reliable ordered multicast *(done)* | The leader gives each request a global sequence number and multicasts it. Followers keep entries strictly in order, buffer out-of-order ones, and send `NACK` for gaps. Entries are applied only once committed (majority); a node following a new leader drops its uncommitted entries. Duplicates are dropped by request ID. | `controller/multicast.py` |
+| Reliable ordered multicast *(done)* | The leader gives each request a global sequence number and sends it once to an IP multicast group (unicast fallback). Followers keep entries strictly in order, buffer out-of-order ones, and send `NACK` for gaps. Entries are applied only once committed (majority); a node following a new leader drops its uncommitted entries. Duplicates are dropped by request ID. | `controller/multicast.py` |
 | Fault tolerance *(heartbeat done)* | Heartbeat failure detection, leader failover, release of locks held by crashed AGVs, and log catch-up for restarted nodes. | `controller/state.py`, `controller/heartbeat.py` |
 
 ## Design rules (keep the replicas identical)
@@ -129,7 +129,7 @@ Every message also carries `lc`, the sender's Lamport clock (see Logical time).
 | `ELECTION` / `ANSWER` / `COORDINATOR` | controller ↔ controller | bully election |
 | `RESERVE` / `RELEASE` | AGV → controller (followers forward to the leader) | request or free a list of zones (`zones`, `req_id`) |
 | `SUBMIT` | follower → leader | forward a command to be sequenced |
-| `SEQ` | leader → followers | sequenced command (entry + leader's current term, commit point, and how up to date the leader's log is) |
+| `SEQ` | leader → IP multicast group 239.255.0.3:50001 (resends after `NACK`: unicast) | sequenced command (entry + leader's current term, commit point, and how up to date the leader's log is) |
 | `SYNC` | leader → followers, every 1 s | "my log ends at #N, committed up to #C" (lets followers spot lost entries and apply committed ones) |
 | `ACK` / `NACK` | follower → leader | "my log holds everything up to #N" (with its term) / "send #A..#B again" |
 | `GRANT` / `DENY` | leader → AGV, after commit | answer with `req_id`, `seq`, and on `DENY` which AGV holds which zone (`conflicts`) |
@@ -149,7 +149,7 @@ Checked against our project proposal (Group03.pdf) and the practical slides (01�
 | Failure detection | heartbeats, unreachable after missed beats | 04 | done, tested (crash, restart) | `controller/heartbeat.py` |
 | Leader election | bully (proposal text still mentions Raft: update it) | 06 (teaches ring algorithms LCR / HS; bully agreed with the professor: our controllers form a complete graph, not a ring) | done; majority rule (at most one leader), duplicate-ID check; tested on Windows, Linux VMs | `controller/election.py` |
 | Leader failover keeps reservations | yes | 06 ("plan for leader failures") | done: every follower has the full log; the new leader re-confirms it | `election.py` + `multicast.py` |
-| Reliable ordered multicast | sequencer, hold-back queue, `NACK`, dedup | 08 (not taught yet) | done (sequencer, hold-back, `SYNC`/`NACK` repair, `ACK` + majority commit); tested on Windows and three Linux VMs | `controller/multicast.py` |
+| Reliable ordered multicast | sequencer, hold-back queue, `NACK`, dedup | 08 (not taught yet) | done (sequencer, hold-back, `SYNC`/`NACK` repair, `ACK` + majority commit); `SEQ` over IP multicast with unicast repair; tested on Windows and three Linux VMs | `controller/multicast.py` |
 | Replicated reservation table | same commands, same order on every controller | – | done; all-or-nothing reservation of a path; rebuilt from the log after a restart | `controller/state.py` |
 | Release a dead AGV's zones | after heartbeat timeout | – | done; leader issues a sequenced `RELEASE_ALL` after `AGV_RELEASE_GRACE` (5 s) | `controller/state.py` |
 | Catch-up for rejoining nodes | send last sequence number, replay missing entries | – | done: log via `SYNC` + `NACK`, table rebuilt by replaying it | `controller/multicast.py` |
@@ -193,6 +193,7 @@ AGV/
 ├── tests/
 │   ├── test_grid.py     unit tests for agv/grid.py (python -m unittest tests.test_grid -v)
 │   ├── split_test.sh    cut-off-leader test with iptables (Linux, root)
+│   ├── mcast_check.py   does IP multicast work on this network? (recv on every machine, then send)
 │   ├── merge_logs.py    merge logs of several nodes/machines into one order by Lamport time
 │   └── fake_agv.py      low-level test tool: reserve given zones, hold, release or crash
 └── docs/
@@ -228,7 +229,7 @@ AGV/
 ### Ordered multicast
 Three words: an entry is *received* (in this node's log, may still be thrown away), *committed* (a majority holds it: never lost or changed), *applied* (executed on the table).
 1. Any controller can submit a command; followers forward it to the leader (`SUBMIT`).
-2. The leader gives it the next sequence number and its term, adds it to its log and sends `SEQ` to all followers.
+2. The leader gives it the next sequence number and its term, adds it to its log and sends `SEQ` to all followers: **once, to the IP multicast group** (see IP multicast below).
 3. Followers add entries strictly in order. Early entries wait in a hold-back queue; a gap triggers `NACK` and the leader resends. A `NACK` for the same range is not repeated within 1 s (`NACK_RETRY`), so catching up doesn't flood the leader.
 4. Followers send cumulative `ACK`s (with their term; the leader ignores ACKs from older terms). An entry is committed once a majority has it. Majority = more than half of max(3, most controllers seen this run).
 5. **Every node applies an entry only once it is committed.** The leader sends its commit point with every `SEQ` and `SYNC`. The leader answers the AGV right after applying.
@@ -239,10 +240,31 @@ Three words: an entry is *received* (in this node's log, may still be thrown awa
    - **Up-to-date rank:** the election rank is (term of last entry, last sequence number). A node also refuses to follow a "new leader" whose log is behind its own, and starts an election instead (`not following, starting an election`).
    - **NOOP:** a new leader first adds a `NOOP` entry in its own term, and only counts entries as committed through an entry of its *own* term; earlier entries commit together with it. Without this, an entry from an old term could look committed and later be replaced (Raft paper, figure 8). `NOOP` entries show up in the logs; the table ignores them.
 
+### IP multicast (slides 07)
+
+**What goes over IP multicast:** only `SEQ`, sent once by the leader to `239.255.0.3:50001` (settings: `USE_IP_MULTICAST`, `MULTICAST_GROUP`, `MULTICAST_PORT`, `MULTICAST_TTL`). Controllers join the group with `IP_ADD_MEMBERSHIP` on their LAN adapter; the leader's unicast socket sends with `IP_MULTICAST_TTL = 1` (local network only), `IP_MULTICAST_IF` (LAN adapter) and `IP_MULTICAST_LOOP` on, so controllers on the same PC get it too (the sender ignores its own copy). `SEQ` leaves from the leader's unicast port, so followers `ACK` to the right address. The startup line says which mode is active: `SEQ via IP multicast 239.255.0.3:50001` or `SEQ via unicast`.
+
+**What stays unicast:** `SYNC`, `ACK`, `NACK`, resends after `NACK`, and everything else. `ACK` and `NACK` are point-to-point by nature, and AGVs are not members of the group.
+
+**Why IP multicast alone is not enough, and why that's fine:** the slides list three problems of sending to a group by unicast. IP multicast fixes only the first:
+
+| Problem (slides 07) | IP multicast | Our protocol |
+|---|---|---|
+| One message per receiver | fixed: one send, the network copies it | – |
+| Sender crashes halfway, some receivers miss it | not fixed (still UDP: loss can differ per receiver) | majority commit + truncation: an entry is either kept by everyone or by no one |
+| Receivers see different orders | not fixed | sequence numbers + hold-back queue |
+
+So the reliability layer (hold-back, `NACK`, `SYNC`, commit) is needed in any case, and it also makes IP multicast safe to use:
+- **The network drops multicast silently** (some Wi-Fi access points, VM network modes): followers notice the gap from the next `SYNC` (within 1 s) and fetch the entries by `NACK` over unicast. Correct, only slower.
+- **This machine can't join the group:** the node logs `IP multicast not available` and sends `SEQ` by unicast to each follower.
+- **Sending to the group fails** (e.g. a firewall rule rejects it): the leader falls back to unicast for that entry.
+
+`python tests/mcast_check.py recv` on every machine, then `python tests/mcast_check.py send` on one, checks whether multicast gets through a network (our home network with 3 VMs and Windows: yes, everywhere).
+
 ### Logical time (slides 05)
 
 **Lamport clock on every node** (`common/lamport.py`): every controller and every AGV has one. Every message carries the sender's clock in `lc` (slide 32: one extra JSON field).
-- Send (each unicast or broadcast separately): clock + 1, and the new value goes in the message.
+- Send (each unicast, broadcast or multicast separately): clock + 1, and the new value goes in the message.
 - Receive: clock = max(clock, `lc`) + 1.
 - Local events: applying a committed entry (`deliver`) and winning an election: clock + 1.
 
@@ -392,6 +414,8 @@ Testing flags:
 | Regression after the Raft rules: `--drop 0.4` on the leader, 4 random AGVs, leader `kill -9` mid-run, then restarted with an empty log | 62 SEQs dropped, 46 NACKs repaired them; restarted C3 caught up all 193 entries, applied log identical to C1's; 33 trips, no errors; tables identical |
 | Same-term claim injected at a follower (claimant ranked below the leader) | follower keeps the leader and tells it; leader takes over with term 2 |
 | Same-term claim injected at the leader (claimant ranked above it) | leader steps down; the fake claimant never acts, so the leader re-elects itself with term 3; followers follow |
+| IP multicast for `SEQ`: 3-AGV conflict scenario + leader stop | 0 `NACK`s (every `SEQ` arrived over the group), identical tables |
+| IP multicast silently dropped (iptables INPUT drop on port 50001) | all 20 multicast copies lost; followers repaired everything with `SYNC` + 26 `NACK`s; identical tables, AGVs completed |
 | Frozen leader (SIGSTOP 7 s) after the Raft rules | C2 took over (term 2), conflicting request denied and re-routed; after C3 resumed all three applied logs identical |
 | Leader frozen, then resumed | the other two elect a new leader (term 2) and serve AGVs; the old leader wakes up, is told about term 2, follows and catches up. One leader throughout, identical tables |
 | Second process started with an existing `--id` | the younger one exits within ~1 s (`ID_TAKEN`) |
